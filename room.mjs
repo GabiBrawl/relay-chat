@@ -2,6 +2,25 @@ import { joinRoom } from './lib/nostr.bundle.mjs';
 import { createTransfer } from './lib/transfer.mjs';
 
 export const roomLimit = 8;
+const fileBufferThreshold = 64 * 1024;
+
+async function sendChunk(channel, data, signal) {
+  if (channel.bufferedAmount > channel.bufferedAmountLowThreshold) {
+    await new Promise((resolve, reject) => {
+      const events = new AbortController();
+      const finish = error => {
+        events.abort();
+        signal.removeEventListener('abort', fail);
+        error ? reject(error) : resolve();
+      };
+      const fail = () => finish(new Error('File connection closed.'));
+      channel.addEventListener('bufferedamountlow', () => finish(), { signal: events.signal });
+      signal.addEventListener('abort', fail, { once: true });
+      if (signal.aborted || channel.readyState !== 'open') fail();
+    });
+  }
+  channel.send(data);
+}
 
 export async function connectChat({ code, password, callbacks }) {
   const room = joinRoom({
@@ -27,7 +46,8 @@ export async function connectChat({ code, password, callbacks }) {
     if (!peer) return;
     peers.delete(id);
     peer.events.abort();
-    for (const { transfer, channel } of peer.files.values()) {
+    for (const { transfer, channel, lifetime } of peer.files.values()) {
+      lifetime.abort();
       transfer.close();
       channel.close();
     }
@@ -52,23 +72,27 @@ export async function connectChat({ code, password, callbacks }) {
     function bindFiles(direction, id) {
       const channel = connection.createDataChannel('relay-chat-file-v2', { negotiated: true, id });
       channel.binaryType = 'arraybuffer';
+      channel.bufferedAmountLowThreshold = fileBufferThreshold;
+      const lifetime = new AbortController();
       const transfer = createTransfer({
-        send(data) { channel.send(data); },
-        offer(name, size) {
-          if (direction === 'receive') callbacks.fileOffer(peerId, name, size);
+        send: data => sendChunk(channel, data, lifetime.signal),
+        offer(name, size, metadata) {
+          if (direction === 'receive') callbacks.fileOffer(peerId, size, metadata.id);
           else void transfer.reject();
         },
         update: message => callbacks.fileUpdate(peerId, direction, message),
         progress: (bytes, total) => callbacks.fileProgress(peerId, direction, bytes, total),
-        done: (message, blob, name, writer, _id, integrity) =>
-          callbacks.fileDone(peerId, direction, message, { blob, name, writer, integrity }),
+        done: (message, blob, _name, writer, fileId, integrity) =>
+          callbacks.fileDone(peerId, direction, message, { blob, writer, fileId, integrity }),
         failed: error => callbacks.fileDone(peerId, direction, error.message)
       });
-      peer.files.set(direction, { transfer, channel });
+      peer.files.set(direction, { transfer, channel, lifetime });
       const options = { signal: peer.events.signal };
       channel.addEventListener('open', () => callbacks.fileReady(peerId, direction, true), options);
       channel.addEventListener('message', event => transfer.receive(event.data), options);
       function closeFileChannel() {
+        if (lifetime.signal.aborted) return;
+        lifetime.abort();
         transfer.close();
         peer.files.delete(direction);
         callbacks.fileReady(peerId, direction, false);
@@ -89,7 +113,10 @@ export async function connectChat({ code, password, callbacks }) {
     send: (packet, target) => action.send(packet, target ? { target } : {}),
     addAudio: (stream, target, call) => room.addStream(stream, { target, metadata: { call } }),
     removeAudio: (stream, target) => room.removeStream(stream, { target }),
-    transfer: (id, direction) => peers.get(id)?.files.get(direction)?.transfer,
+    transfer(id, direction) {
+      const file = peers.get(id)?.files.get(direction);
+      return file?.channel.readyState === 'open' ? file.transfer : undefined;
+    },
     close() {
       if (closed) return;
       closed = true;

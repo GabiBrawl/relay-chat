@@ -1,14 +1,10 @@
 import { memoryLimit } from './lib/transfer.mjs';
 
-export const previewLimit = 12 * 1024 * 1024;
+const previewLimit = 12 * 1024 * 1024;
 const directoryName = 'relay-chat-receive';
 const stagedNames = new Set();
-const rasterTypes = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
-  gif: 'image/gif', avif: 'image/avif' };
-
-export function previewType(name, size) {
-  const extension = name.split('.').at(-1)?.toLowerCase();
-  return size <= previewLimit && Object.hasOwn(rasterTypes, extension) ? rasterTypes[extension] : '';
+export function isImagePreview(mimeType, size) {
+  return size <= previewLimit && mimeType.startsWith('image/');
 }
 
 async function pruneStages(directory) {
@@ -92,22 +88,12 @@ async function browserStage() {
   }
 }
 
-export async function receiveDestination(name, size, { preview = false, saveDirectly = false } = {}) {
-  if (saveDirectly && typeof window.showSaveFilePicker === 'function') {
-    const handle = await window.showSaveFilePicker({ suggestedName: name });
-    const writable = await handle.createWritable();
-    return {
-      write: data => writable.write(data),
-      close() {},
-      abort: () => writable.abort(),
-      commit: () => writable.close()
-    };
-  }
+export async function receiveDestination(size, { preview = false } = {}) {
   if (preview) return null;
   if (typeof navigator.storage?.getDirectory === 'function') {
     try { return await browserStage(); } catch (error) {
       if (size > memoryLimit && error.name === 'QuotaExceededError') {
-        throw new Error('Browser storage is full. Use Save to disk if your browser supports it.');
+        throw new Error('Browser storage is full.');
       }
     }
   }

@@ -5,10 +5,12 @@
   const roomUrl = new URL('./room.mjs', script).href;
   const filesUrl = new URL('./files.mjs', script).href;
   const pairingUrl = new URL('./pairing.mjs', script).href;
+  const pairingPrefix = 'relay-chat-pair:';
   const inviteUrl = new URL('./', script);
   const productionUrl = new URL('https://chat.gabibrawl.dev/');
   const legacyOrigin = 'https://www.gabibrawl.dev';
   const roomPattern = /^[a-f0-9]{32}$/;
+  const fileIdPattern = /^[a-f0-9]{32}$/;
   const messagePattern = /^[a-f0-9-]{36}$/;
   const reactions = [['👍', 'Thumbs up'], ['❤️', 'Heart'], ['😂', 'Laugh']];
   const messageLimit = 2000;
@@ -19,7 +21,6 @@
 
   const scanIcon = `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M2 6V2h4M12 2h4v4M16 12v4h-4M6 16H2v-4" stroke="currentColor" stroke-width="1.8"/><rect x="6" y="6" width="2.2" height="2.2" fill="currentColor"/><rect x="9.8" y="6" width="2.2" height="2.2" fill="currentColor"/><rect x="6" y="9.8" width="2.2" height="2.2" fill="currentColor"/><rect x="9.8" y="9.8" width="2.2" height="2.2" fill="currentColor"/></svg>`;
   const navIcon = `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M2.5 4.5h13M2.5 9h13M2.5 13.5h13" stroke="currentColor" stroke-width="1.8"/></svg>`;
-  const plusIcon = `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M9 3v12M3 9h12" stroke="currentColor" stroke-width="1.8"/></svg>`;
   const clipIcon = `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M12.8 5.2L6.9 11.1a1.75 1.75 0 0 0 2.48 2.48l6.2-6.2a3.2 3.2 0 1 0-4.53-4.53L4.5 9.4a4.65 4.65 0 0 0 6.58 6.58l5.1-5.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/></svg>`;
   const micIcon = `<svg width="17" height="17" viewBox="0 0 18 18" fill="none" aria-hidden="true"><rect x="6.25" y="2" width="5.5" height="9" rx="2.75" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 8.5a5.5 5.5 0 0 0 11 0M9 14v2.5M6.5 16.5h5" stroke="currentColor" stroke-width="1.6"/></svg>`;
   const micMutedIcon = `<svg width="17" height="17" viewBox="0 0 18 18" fill="none" aria-hidden="true"><rect x="6.25" y="2" width="5.5" height="9" rx="2.75" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 8.5a5.5 5.5 0 0 0 11 0M9 14v2.5M6.5 16.5h5M2.5 2.5l13 13" stroke="currentColor" stroke-width="1.6"/></svg>`;
@@ -27,59 +28,56 @@
   function render() {
     return `
       <section class="relay-chat">
-        <form class="relay-chat-lobby" data-chat-lobby>
-          <div class="relay-chat-intro">
-            <h2 data-chat-lobby-title>Talk in a room</h2>
-            <p class="relay-chat-intro-lead">Chat, pass files, or hop on a call. No account needed.</p>
-            <button type="button" class="relay-chat-button relay-chat-lobby-scan" data-chat-lobby-scan>${scanIcon}<span>Scan a code</span></button>
-            <p class="relay-chat-intro-sub">Join a room, or bring a PC into the room you’re in.</p>
-          </div>
-          <div class="relay-chat-fields">
-            <div class="relay-chat-pairing" data-chat-pair-panel>
-              <div class="relay-chat-pair-qr-wrap">
+        <div class="relay-chat-lobby" data-chat-lobby-view>
+          <form class="relay-chat-fields" data-chat-lobby>
+            <h2 data-chat-lobby-title tabindex="-1">Talk in a room</h2>
+            <div class="relay-chat-home-actions" data-chat-home-actions>
+              <p class="relay-chat-intro-lead">Chat, pass files, or hop on a call. No account needed.</p>
+              <p class="relay-chat-mobile-help">Scan a room invite to join, or scan a PC’s pairing code to open a room together.</p>
+              <button type="button" class="relay-chat-button relay-chat-primary relay-chat-lobby-scan" data-chat-lobby-scan aria-haspopup="dialog">${scanIcon}<span>Scan a code</span></button>
+              <button type="button" class="relay-chat-button relay-chat-primary relay-chat-create" data-chat-create>Create a room</button>
+            </div>
+            <div class="relay-chat-join">
+              <label data-chat-invite-entry>Have an invite? <input name="invite" maxlength="2048" placeholder="Invite link, room or pairing code" spellcheck="false" autocomplete="off"></label>
+              <label data-chat-password-entry>Room password <input name="password" maxlength="128" type="password" placeholder="Optional" autocomplete="off"></label>
+              <button type="submit" class="relay-chat-button" data-chat-join>Join</button>
+              <button type="button" class="relay-chat-button" data-chat-cancel-invite hidden>Cancel</button>
+            </div>
+          </form>
+          <section class="relay-chat-pairing" data-chat-pair-panel aria-labelledby="relay-chat-pair-title">
+            <h2 id="relay-chat-pair-title">Pairing code</h2>
+            <p>Scan with Relay Chat on your phone. The PC joins your current room, or both devices start a new one.</p>
+            <div class="relay-chat-pair-details">
+              <div class="relay-chat-pair-qr-wrap" data-chat-pair-preview hidden>
                 <canvas data-chat-pair-qr role="img" aria-label="PC pairing QR code"></canvas>
               </div>
-              <div class="relay-chat-pair-details">
-                <label>Pairing code <span class="relay-chat-code-row"><input data-chat-pair-token readonly aria-label="Pairing code">
-                  <button type="button" class="relay-chat-button" data-chat-pair-copy>Copy</button></span></label>
-                <div class="relay-chat-pair-meta"><span role="status" data-chat-pair-status></span><span class="relay-chat-pair-expiry" data-chat-pair-expiry></span></div>
-                <p>On a phone that’s already in a room, choose Scan and point it here to bring this PC in.</p>
+              <div class="relay-chat-code-row">
+                <input data-chat-pair-token readonly aria-label="Pairing code text">
+                <button type="button" class="relay-chat-button" data-chat-pair-copy disabled>Copy</button>
               </div>
+              <div class="relay-chat-pair-meta">
+                <span class="relay-chat-pair-expiry" data-chat-pair-expiry></span>
+                <button type="button" class="relay-chat-button" data-chat-pair-refresh>New code</button>
+              </div>
+              <p role="status" data-chat-pair-status></p>
             </div>
-            <button type="button" class="relay-chat-button relay-chat-primary relay-chat-create" data-chat-create>Create a room</button>
-            <div class="relay-chat-join">
-              <label>Have an invite? <input name="invite" maxlength="2048" placeholder="Paste a link or room code" spellcheck="false" autocomplete="off"></label>
-              <button type="submit" class="relay-chat-button" value="join">Join</button>
-            </div>
-            <label class="relay-chat-password">Room password <input name="password" maxlength="128" type="password" placeholder="Optional" autocomplete="off"></label>
-          </div>
-        </form>
+          </section>
+        </div>
 
         <div class="relay-chat-room" data-chat-room data-navigation-open="false" hidden>
           <header class="relay-chat-header">
             <button type="button" class="relay-chat-button relay-chat-icon-button relay-chat-mobile-nav" data-chat-nav aria-label="Room navigation" aria-expanded="false">${navIcon}</button>
             <div class="relay-chat-room-heading">
-              <h2 class="relay-chat-desktop-title">Room</h2>
+              <h1 class="relay-chat-desktop-title">Relay Chat</h1>
               <h2 class="relay-chat-mobile-title" data-chat-mobile-title># general</h2>
               <p data-chat-connection role="status"></p>
             </div>
             <div class="relay-chat-actions">
-              <button type="button" class="relay-chat-button relay-chat-desktop-only" data-chat-open-invite aria-expanded="false">Invite</button>
-              <button type="button" class="relay-chat-button relay-chat-scan-btn" data-chat-scan aria-label="Scan a code" aria-expanded="false"><span class="relay-chat-scan-label">Scan</span><span class="relay-chat-scan-plus" aria-hidden="true">${plusIcon}</span></button>
+              <button type="button" class="relay-chat-button relay-chat-desktop-only" data-chat-open-invite aria-haspopup="dialog">Invite QR &amp; link</button>
+              <button type="button" class="relay-chat-button relay-chat-scan-btn" data-chat-scan aria-label="Scan a code" aria-haspopup="dialog">${scanIcon}</button>
               <button type="button" class="relay-chat-button relay-chat-desktop-only" data-chat-leave>Leave room</button>
             </div>
           </header>
-          <div class="relay-chat-invite" data-chat-invite-fallback hidden>
-            <canvas data-chat-invite-qr role="img" aria-label="Room invite QR code"></canvas>
-            <div class="relay-chat-invite-copy">
-              <label>Room invite <input data-chat-invite-text type="text" readonly></label>
-              <div class="relay-chat-actions">
-                <button type="button" class="relay-chat-button" data-chat-invite>Copy invite</button>
-                <button type="button" class="relay-chat-button" data-chat-invite-close>Close</button>
-              </div>
-              <p>Share this link or scan the QR code from another device to join this room.</p>
-            </div>
-          </div>
           <div class="relay-chat-voice-strip" data-chat-voice-strip hidden>
             <button type="button" class="relay-chat-voice-jump" data-chat-voice-current>
               <span class="relay-chat-voice-meter" aria-hidden="true"><span class="relay-chat-voice-level" data-chat-voice-level></span></span>
@@ -98,7 +96,7 @@
               </div>
               <form class="relay-chat-compose" data-chat-compose>
                 <div class="relay-chat-attach" data-chat-attach-panel hidden>
-                  <label>Send a file to <select data-chat-recipient></select></label>
+                  <span data-chat-attach-label></span>
                   <button type="button" class="relay-chat-button" data-chat-pick>Choose file</button>
                   <input type="file" data-chat-file hidden>
                 </div>
@@ -106,7 +104,7 @@
                   <button type="button" class="relay-chat-button relay-chat-icon-button relay-chat-plus" data-chat-attach aria-label="Attach a file" aria-expanded="false" disabled>${clipIcon}</button>
                   <label class="sr-only" for="relay-chat-message">Message</label>
                   <input id="relay-chat-message" data-chat-message maxlength="${messageLimit}" placeholder="Write a message" autocomplete="off" disabled>
-                  <button type="submit" class="relay-chat-button relay-chat-primary" data-chat-send disabled>Send</button>
+                  <button type="submit" class="relay-chat-button relay-chat-send" data-chat-send disabled>Send</button>
                 </div>
               </form>
             </div>
@@ -165,7 +163,7 @@
                 </label>
               </form>
               <section class="relay-chat-rail-section relay-chat-drawer-actions">
-                <button type="button" class="relay-chat-button" data-chat-drawer-invite>Invite QR &amp; link</button>
+                <button type="button" class="relay-chat-button" data-chat-drawer-invite aria-haspopup="dialog">Invite QR &amp; link</button>
                 <button type="button" class="relay-chat-button relay-chat-danger" data-chat-drawer-leave>Leave room</button>
               </section>
             </aside>
@@ -173,33 +171,29 @@
           <div data-chat-audio hidden></div>
         </div>
 
-        <section class="relay-chat-scanner" data-chat-scan-panel hidden aria-label="Scan a code">
+        <dialog class="relay-chat-scanner" data-chat-scan-panel aria-labelledby="relay-chat-scan-title">
           <header class="relay-chat-scanner-header">
-            <button type="button" class="relay-chat-button" data-chat-scan-close>Close</button>
-            <span>Scan a code</span>
+            <h2 id="relay-chat-scan-title" data-chat-scan-title>Scan a code</h2>
+            <button type="button" class="relay-chat-button" data-chat-scan-close autofocus>Close</button>
           </header>
-          <div class="relay-chat-scan-preview">
+          <div class="relay-chat-scan-preview" data-chat-scan-preview hidden>
             <video data-chat-scan-video playsinline muted hidden></video>
             <div class="relay-chat-viewfinder" aria-hidden="true">
               <span></span><span></span><span></span><span></span>
             </div>
-            <p class="relay-chat-scan-guide">Point at an invite code to join a room, or at a PC’s pairing code to invite it.</p>
+            <p class="relay-chat-scan-guide">Point at a room invite or PC pairing code.</p>
+            <button type="button" class="relay-chat-button relay-chat-scan-zoom" data-chat-scan-zoom aria-label="Toggle camera zoom" hidden>2×</button>
           </div>
-          <form class="relay-chat-manual-code" data-chat-manual-form>
-            <label>QR text or code <input data-chat-scan-token maxlength="2048" placeholder="Paste invite URL or relay-chat-pair:…" spellcheck="false" autocomplete="off"></label>
-            <button type="submit" class="relay-chat-button" data-chat-send-pair>Continue</button>
-          </form>
-          <p class="relay-chat-scan-status" role="status" data-chat-scan-status></p>
-          <section class="relay-chat-confirm" data-chat-confirm hidden aria-live="polite">
-            <span class="relay-chat-confirm-badge">PC pairing code found</span>
-            <h2 data-chat-confirm-title></h2>
-            <p data-chat-confirm-detail></p>
-            <div class="relay-chat-confirm-actions">
-              <button type="button" class="relay-chat-button relay-chat-primary" data-chat-confirm-yes>Invite this PC</button>
-              <button type="button" class="relay-chat-button" data-chat-confirm-no>Cancel</button>
-            </div>
-          </section>
-        </section>
+          <footer class="relay-chat-scan-footer" data-chat-scan-footer hidden>
+            <p role="status" data-chat-scan-status></p>
+            <button type="button" class="relay-chat-button" data-chat-scan-paste hidden>Enter a code</button>
+          </footer>
+          <div class="relay-chat-invite" data-chat-invite-panel hidden>
+            <canvas data-chat-invite-qr role="img" aria-label="Room invite QR code"></canvas>
+            <label>Invite link <input data-chat-invite-text type="text" readonly></label>
+            <button type="button" class="relay-chat-button relay-chat-primary" data-chat-invite>Copy invite</button>
+          </div>
+        </dialog>
 
         <p class="relay-chat-status" data-chat-status role="status"></p>
         <p class="relay-chat-privacy"><strong>Messages stay in this tab.</strong> Public Nostr relays help peers connect. Chat, files, and audio go directly between devices, and peers can see each other’s IP addresses.</p>
@@ -259,25 +253,18 @@
     const events = new AbortController();
     const options = { signal: events.signal };
     const lobby = get('lobby');
+    const lobbyView = get('lobby-view');
     const roomView = get('room');
     const timeline = get('timeline');
     const empty = get('empty');
     const composer = get('message');
     const status = get('status');
-    const recipient = get('recipient');
     const attachPanel = get('attach-panel');
-    const inviteFallback = get('invite-fallback');
+    const scanPanel = get('scan-panel');
+    const inviteField = lobby.elements.invite;
+    const passwordField = lobby.elements.password;
     const state = new URLSearchParams(window.location.hash.slice(1));
-    const incoming = state.get('room');
-    const hasIncomingInvite = roomPattern.test(incoming || '');
-    if (hasIncomingInvite) {
-      lobby.elements.invite.value = window.location.href;
-      get('lobby-title').textContent = 'Join a room';
-      get('create').hidden = true;
-      get('pair-panel').hidden = true;
-      if (state.get('protected') === '1') lobby.elements.password.placeholder = 'Required for this room';
-    }
-
+    let directInvite = roomPattern.test(state.get('room') || '');
     let active;
     let copyTimer;
     let pairCopyTimer;
@@ -286,14 +273,15 @@
     let pairRefresh;
     let pairClock;
     let scanController;
-    let scanTrigger;
-    let finishConfirmation;
-    let sendingPair = false;
-    const narrow = matchMedia('(max-width: 670px)');
+    let activeModal = 'none';
+    let modalTrigger;
+    let cameraZoom;
+    let openReactions;
+    const narrow = matchMedia('(width < 768px)');
+    const touchReactions = matchMedia('(hover: none)');
     const nickname = () => {
       try { return localStorage.getItem('relay-chat-name')?.trim().slice(0, 24) || ''; } catch { return ''; }
     };
-    const scanned = new Set();
     const preferences = ['chime', 'auto-images'];
     for (const key of preferences) {
       const field = get(key);
@@ -306,6 +294,45 @@
       }, options);
     }
     const report = message => { status.textContent = message; };
+
+    function showLobby(invited, needsPassword = false) {
+      directInvite = invited;
+      if (invited) closePairing();
+      lobbyView.toggleAttribute('data-invited', invited);
+      get('lobby-title').textContent = invited ? 'You have been invited to a room.' : 'Talk in a room';
+      get('home-actions').hidden = invited;
+      get('pair-panel').hidden = invited;
+      get('invite-entry').hidden = invited;
+      get('password-entry').hidden = invited && !needsPassword;
+      get('cancel-invite').hidden = !invited;
+      const join = get('join');
+      join.classList.toggle('relay-chat-primary', invited);
+      join.textContent = invited ? 'Join room' : 'Join';
+      passwordField.required = needsPassword;
+      passwordField.placeholder = needsPassword ? 'Required for this room' : 'Optional';
+    }
+
+    if (directInvite) {
+      inviteField.value = window.location.href;
+      showLobby(true, state.get('protected') === '1');
+    }
+
+    get('cancel-invite').addEventListener('click', () => {
+      const url = new URL(window.location.href);
+      const params = new URLSearchParams(url.hash.slice(1));
+      if (roomPattern.test(params.get('room') || '')) {
+        params.delete('room');
+        params.delete('protected');
+        url.hash = params.toString();
+        history.replaceState(history.state, '', url);
+      }
+      inviteField.value = '';
+      passwordField.value = '';
+      report('');
+      showLobby(false);
+      void startPairing();
+      get('lobby-title').focus();
+    }, options);
 
     function unlockChime() {
       if (!get('chime').checked) return;
@@ -407,6 +434,7 @@
     }
 
     function selectConversation(current, key) {
+      showReactions();
       current.voiceView = '';
       get('text-view').hidden = false;
       get('voice-view').hidden = true;
@@ -521,7 +549,8 @@
       get('conversation').textContent = conversationLabel(current);
       get('channels').replaceChildren(...Array.from(current.topics, topic => linkTo(current, `room/${topic}`, `# ${topic}`)));
       composer.placeholder = `Message ${conversationLabel(current)}`;
-      composer.disabled = get('send').disabled = direct ? !current.peers.has(direct) : count === 0;
+      composer.disabled = !current.transport || (direct ? !current.peers.has(direct) : count === 0);
+      updateSend(current);
       get('mobile-title').textContent = current.voiceView || conversationLabel(current);
       get('voices').replaceChildren(...voiceChannels.map(channel => {
         const group = node('div', 'relay-chat-voice-group');
@@ -533,18 +562,18 @@
         return group;
       }));
       drawVoice(current);
-      const previous = recipient.value;
-      recipient.replaceChildren(...Array.from(current.peers, ([id, peer]) => {
-        const option = node('option', '', peer.name);
-        option.value = id;
-        return peer.fileReady && (!direct || id === direct) ? option : null;
-      }).filter(Boolean));
-      if (Array.from(recipient.options).some(option => option.value === previous)) recipient.value = previous;
-      get('attach').disabled = !recipient.options.length;
+      get('attach').disabled = Boolean(direct) || !current.transport || !count;
       if (get('attach').disabled) showAttach(false);
     }
 
+    function updateSend(current) {
+      get('send').disabled = composer.disabled || !composer.value.trim() || Boolean(current?.sending);
+    }
+
+    composer.addEventListener('input', () => updateSend(active), options);
+
     function showAttach(open) {
+      if (open && active) get('attach-label').textContent = `Attach to ${conversationLabel(active)}`;
       attachPanel.hidden = !open;
       get('attach').setAttribute('aria-expanded', String(open));
     }
@@ -587,6 +616,17 @@
       return row;
     }
 
+    function showReactions(row) {
+      const previous = openReactions;
+      previous?.removeAttribute('data-reactions-open');
+      openReactions = row === previous ? undefined : row;
+      openReactions?.setAttribute('data-reactions-open', '');
+    }
+
+    root.addEventListener('pointerdown', event => {
+      if (openReactions && !openReactions.contains(event.target)) showReactions();
+    }, options);
+
     function recordPublicHistory(current, entry) {
       if (current.seenHistoryIds.has(entry.id)) return;
       current.seenHistoryIds.add(entry.id);
@@ -613,13 +653,17 @@
         row.dataset.earlier = 'true';
       }
       row.append(node('p', 'relay-chat-body', text));
+      row.tabIndex = 0;
+      row.addEventListener('click', event => {
+        if ((narrow.matches || touchReactions.matches) && !event.target.closest('button')) showReactions(row);
+      });
       const tray = node('div', 'relay-chat-reactions');
       const votes = reactions.map(() => new Set());
       const reactionButtons = reactions.map(([emoji, label], index) => {
         const element = button(emoji);
         element.setAttribute('aria-label', label);
         element.setAttribute('aria-pressed', 'false');
-        element.addEventListener('click', () => {
+        element.addEventListener('click', event => {
           if (current !== active || !current.transport) return;
           const self = current.transport.id;
           const selected = !votes[index].has(self);
@@ -628,6 +672,7 @@
           if (!target || current.peers.has(target)) {
             broadcast(current, { kind: 'reaction', author, id, index, selected, ...(target && { to: target }) }, target);
           }
+          if (event.detail && !narrow.matches && !touchReactions.matches) element.blur();
         });
         tray.append(element);
         return element;
@@ -658,6 +703,7 @@
       else votes.delete(reactor);
       const element = message.reactionButtons[index];
       element.textContent = votes.size ? `${reactions[index][0]} ${votes.size}` : reactions[index][0];
+      element.toggleAttribute('data-counted', votes.size > 0);
       element.setAttribute('aria-pressed', String(votes.has(current.transport?.id)));
     }
 
@@ -667,104 +713,261 @@
       return `${sizeFormat.format(size / 1024 ** power)} ${units[power]}`;
     }
 
-    function fileCard(current, id, name, size, direction) {
-      const own = direction === 'send';
-      const person = current.peers.get(id)?.name || 'Guest';
-      const row = messageRow(own ? current.name : person, own);
+    function fileCard(current, offer) {
+      const { senderId, channelId, fileId, name, size } = offer;
+      const own = senderId === current.transport?.id;
+      const person = own ? current.name : current.names.get(senderId) || current.peers.get(senderId)?.name || 'Guest';
+      const row = messageRow(person, own);
       const body = node('div', 'relay-chat-file');
-      const detail = node('p', 'relay-chat-file-meta', own ? `${formatSize(size)} · Waiting for ${person} to accept` : `${formatSize(size)} · Wants to send you a file`);
-      const controls = node('div', 'relay-chat-actions');
+      const detail = node('p', 'relay-chat-file-meta');
       const meter = node('progress');
       meter.max = 1;
-      meter.value = 0;
       meter.hidden = true;
-      meter.setAttribute('aria-label', own ? 'File upload progress' : 'File download progress');
-      body.append(node('strong', '', name), detail, meter, controls);
+      meter.setAttribute('aria-label', 'File download progress');
+      const download = button('Download');
+      download.classList.add('relay-chat-primary');
+      const cancel = button('Cancel');
+      cancel.hidden = true;
+      const controls = node('div', 'relay-chat-actions');
+      controls.append(download, cancel);
+      body.append(node('strong', '', name), node('p', 'relay-chat-file-meta', formatSize(size)), detail, meter, controls);
       row.append(body);
-      const file = { row, body, detail, controls, size, meter };
-      current.files.set(`${direction}/${id}`, file);
-      current.directChats.add(id);
-      append(current, row, dm(id));
-      if (!own) noteUnread(current, dm(id));
+      const file = { ...offer, body, detail, meter, download, cancel, sources: new Set([senderId]) };
+      current.files.set(fileId, file);
+      download.addEventListener('click', () => {
+        if (active !== current) return;
+        const source = current.fileSources.get(fileId);
+        if (source) downloadFile(file, source);
+        else queueFile(current, file, 'download');
+      });
+      cancel.addEventListener('click', () => {
+        const pull = current.filePulls.get(file.source);
+        const transfer = current.transport?.transfer(file.source, 'receive');
+        if (active !== current || !pull || !transfer?.canCancel) return;
+        pull.cancelled = true;
+        cancel.hidden = true;
+        void transfer.cancel();
+      });
+      paintFile(current, file);
+      const conversation = `room/${channelId}`;
+      append(current, row, conversation);
+      if (!own) noteUnread(current, conversation);
       return file;
     }
 
-    function discardDownload(download) {
-      URL.revokeObjectURL(download.url);
-      void download.writer?.discard?.();
+    function paintFile(current, file) {
+      const ready = current.fileSources.has(file.fileId) || [...file.sources].some(id => current.peers.get(id)?.fileReceive);
+      file.download.disabled = Boolean(file.intent) || !ready;
+      if (!file.intent) file.detail.textContent = file.error || (ready ? '' : 'Waiting for a device with this file.');
     }
 
-    async function finishFile(current, id, direction, message, { blob, name, writer, integrity } = {}) {
-      const key = `${direction}/${id}`;
-      const file = current.files.get(key);
-      if (!file || current !== active) {
-        await writer?.abort().catch(() => {});
-        return;
-      }
-      current.files.delete(key);
-      file.meter.hidden = true;
-      file.controls.replaceChildren();
-      file.detail.textContent = message;
-      if (direction === 'send') return;
-      if (integrity && !integrity.verified) {
-        file.detail.textContent = 'File verification failed.';
-        await writer?.abort().catch(() => {});
-        return;
-      }
-      if (writer?.commit) {
-        try {
-          await writer.commit();
-          file.detail.textContent = 'Saved to disk · SHA-256 verified';
-        } catch {
-          file.detail.textContent = 'The browser could not save this file.';
+    function downloadFile(file, source) {
+      source.url ??= URL.createObjectURL(source.blob);
+      const link = node('a');
+      link.href = source.url;
+      link.download = file.name;
+      document.body.append(link);
+      link.click();
+      link.remove();
+    }
+
+    function discardSource(source) {
+      if (source.url) URL.revokeObjectURL(source.url);
+      void source.writer?.discard?.();
+    }
+
+    function queueFile(current, file, intent) {
+      if (file.intent || current.fileSources.has(file.fileId)) return;
+      file.intent = intent;
+      file.error = '';
+      file.attempted = new Set();
+      file.detail.textContent = 'Waiting for a file connection…';
+      paintFile(current, file);
+      startFilePulls(current);
+    }
+
+    function startFilePulls(current) {
+      if (active !== current || !current.transport) return;
+      for (const file of current.files.values()) {
+        if (!file.intent || file.source) continue;
+        const sources = [...file.sources].filter(id => current.peers.has(id) &&
+          current.peers.get(id).fileReceive !== false && !file.attempted.has(id));
+        const source = sources.find(id => current.peers.get(id).fileReceive &&
+          !current.filePulls.has(id) && !current.transport.transfer(id, 'receive')?.busy);
+        if (!source) {
+          if (!sources.length) {
+            file.intent = undefined;
+            file.error = 'File unavailable. Try again when a device with this file reconnects.';
+            paintFile(current, file);
+          }
+          continue;
         }
-      } else if (blob && integrity?.verified) {
-        const type = current.fileTools.previewType(name, blob.size);
-        const url = URL.createObjectURL(type ? blob.slice(0, blob.size, type) : blob);
-        current.downloads.push({ file, url, writer });
-        const oldest = current.downloads.length > 8 && current.downloads.shift();
-        if (oldest) {
-          discardDownload(oldest);
-          oldest.file.controls.replaceChildren();
-          oldest.file.body.querySelector('img')?.remove();
-          oldest.file.detail.textContent = 'Download expired in this tab.';
-        }
-        file.detail.textContent = 'Received · SHA-256 verified';
-        if (type) {
-          const image = node('img', 'relay-chat-image');
-          image.alt = name;
-          image.loading = 'lazy';
-          image.src = url;
-          image.addEventListener('error', () => image.remove(), { once: true });
-          file.body.insertBefore(image, file.controls);
-        }
-        const download = node('a', 'relay-chat-button relay-chat-primary', 'Download');
-        download.href = url;
-        download.download = name;
-        file.controls.append(download);
+        file.source = source;
+        file.detail.textContent = 'Requesting file…';
+        const pull = { file, timer: setTimeout(() => failFilePull(current, source, 'The sender did not respond.'), 15000) };
+        current.filePulls.set(source, pull);
+        void send(current, { type: 'file-request', fileId: file.fileId }, source).catch(() => {
+          if (current.filePulls.get(source) === pull) failFilePull(current, source, 'Could not reach this device.');
+        });
       }
     }
 
-    async function acceptFile(current, id, file, name, size, acceptOptions) {
-      const transfer = current.transport?.transfer(id, 'receive');
-      if (!transfer || file.accepting) return;
-      file.accepting = true;
-      const controls = [...file.controls.children];
-      controls.forEach(control => { control.disabled = true; });
+    function releaseFilePull(current, source) {
+      const pull = current.filePulls.get(source);
+      if (!pull) return;
+      current.filePulls.delete(source);
+      clearTimeout(pull.timer);
+      pull.file.source = undefined;
+      pull.file.meter.hidden = true;
+      pull.file.cancel.hidden = true;
+      return pull.file;
+    }
+
+    function failFilePull(current, source, message) {
+      const cancelled = current.filePulls.get(source)?.cancelled;
+      const file = releaseFilePull(current, source);
+      if (!file || active !== current) return;
+      file.attempted.add(source);
+      file.error = message;
+      if (cancelled || ![...file.sources].some(id => current.peers.get(id)?.fileReceive !== false &&
+          current.peers.has(id) && !file.attempted.has(id))) {
+        file.intent = undefined;
+        paintFile(current, file);
+      }
+      startFilePulls(current);
+    }
+
+    async function acceptFilePull(current, source, size, fileId) {
+      const transfer = current.transport?.transfer(source, 'receive');
+      const pull = current.filePulls.get(source);
+      if (!transfer || !pull || pull.file.fileId !== fileId || pull.file.size !== size) {
+        await transfer?.reject();
+        return;
+      }
+      clearTimeout(pull.timer);
+      pull.timer = undefined;
+      const file = pull.file;
       try {
-        const writer = await current.fileTools.receiveDestination(name, size, acceptOptions);
-        if (active !== current || current.files.get(`receive/${id}`) !== file) {
+        const writer = await current.fileTools.receiveDestination(size, {
+          preview: current.fileTools.isImagePreview(file.mimeType, size)
+        });
+        if (active !== current || current.filePulls.get(source) !== pull) {
           await writer?.abort();
           return;
         }
-        file.controls.replaceChildren();
         await transfer.accept(writer);
+        if (current.filePulls.get(source) === pull) file.cancel.hidden = !transfer.canCancel;
       } catch (error) {
-        if (active !== current || current.files.get(`receive/${id}`) !== file) return;
-        if (error.name !== 'AbortError') file.detail.textContent = error.message;
-        file.controls.replaceChildren(...controls);
-        controls.forEach(control => { control.disabled = false; });
-        file.accepting = false;
+        if (current.filePulls.get(source) !== pull) return;
+        await transfer.reject();
+        failFilePull(current, source, error.message);
+      }
+    }
+
+    function trimFileCache(current) {
+      const cached = [...current.fileSources].filter(([, source]) => !source.own);
+      if (cached.length <= 8) return;
+      const uploading = new Set(current.fileUploads.values());
+      for (const [fileId, source] of cached.slice(0, cached.length - 8)) {
+        if (uploading.has(fileId)) continue;
+        current.fileSources.delete(fileId);
+        discardSource(source);
+        const file = current.files.get(fileId);
+        file.body.querySelector('img')?.remove();
+        paintFile(current, file);
+        broadcast(current, { type: 'file-available', fileId, available: false });
+      }
+    }
+
+    function finishFile(current, peer, direction, message, { blob, writer, fileId, integrity } = {}) {
+      if (direction === 'send') {
+        current.fileUploads.delete(peer);
+        const next = current.fileRequests.get(peer);
+        current.fileRequests.delete(peer);
+        if (active === current) {
+          if (next) serveFileRequest(current, peer, next);
+          trimFileCache(current);
+        }
+        return;
+      }
+      const pull = current.filePulls.get(peer);
+      if (active !== current || !pull || (fileId && fileId !== pull.file.fileId)) {
+        discardSource({ writer });
+        return;
+      }
+      if (!blob || !integrity?.verified) {
+        discardSource({ writer });
+        failFilePull(current, peer, blob ? 'File verification failed.' : message);
+        return;
+      }
+      const file = releaseFilePull(current, peer);
+      const auto = file.intent === 'auto';
+      file.intent = undefined;
+      file.error = '';
+      const source = { blob, writer };
+      current.fileSources.set(file.fileId, source);
+      if (current.fileTools.isImagePreview(file.mimeType, file.size)) {
+        const image = node('img', 'relay-chat-image');
+        image.alt = file.name;
+        image.loading = 'lazy';
+        source.url = URL.createObjectURL(blob.slice(0, blob.size, file.mimeType));
+        image.src = source.url;
+        image.addEventListener('error', () => image.remove(), { once: true });
+        file.body.insertBefore(image, file.download.parentElement);
+      }
+      if (!auto) downloadFile(file, source);
+      paintFile(current, file);
+      broadcast(current, { type: 'file-available', fileId: file.fileId, available: true });
+      trimFileCache(current);
+      startFilePulls(current);
+    }
+
+    function serveFileRequest(current, peer, fileId) {
+      const source = current.fileSources.get(fileId);
+      const transfer = current.transport?.transfer(peer, 'send');
+      if (!source || !transfer) {
+        broadcast(current, { type: 'file-unavailable', fileId }, peer);
+        return;
+      }
+      if (transfer.busy) {
+        if (!current.fileRequests.has(peer)) current.fileRequests.set(peer, fileId);
+        else broadcast(current, { type: 'file-unavailable', fileId }, peer);
+        return;
+      }
+      const file = current.files.get(fileId);
+      const blob = source.own ? source.blob : new File([source.blob], file.name, { type: file.mimeType });
+      current.fileUploads.set(peer, fileId);
+      void transfer.offer(blob, { id: fileId, expireOffer: true });
+    }
+
+    function handleFilePacket(current, peer, packet) {
+      if (typeof packet.fileId !== 'string' || !fileIdPattern.test(packet.fileId)) return;
+      if (packet.type === 'file-offer') {
+        if (current.files.has(packet.fileId) || packet.senderId !== peer || typeof packet.channelId !== 'string' ||
+            !topicPattern.test(packet.channelId) || typeof packet.name !== 'string' || !packet.name || packet.name.length > 255 ||
+            !Number.isSafeInteger(packet.size) || packet.size < 0 ||
+            typeof packet.mimeType !== 'string' || packet.mimeType.length > 127) return;
+        learnTopics(current, [packet.channelId]);
+        if (!current.topics.has(packet.channelId)) return;
+        const file = fileCard(current, {
+          fileId: packet.fileId, channelId: packet.channelId, name: packet.name, size: packet.size,
+          mimeType: packet.mimeType.toLowerCase(), senderId: peer
+        });
+        if (get('auto-images').checked && current.fileTools.isImagePreview(file.mimeType, file.size)) queueFile(current, file, 'auto');
+        return;
+      }
+      const file = current.files.get(packet.fileId);
+      if (!file) return;
+      if (packet.type === 'file-request') {
+        serveFileRequest(current, peer, file.fileId);
+      } else if (packet.type === 'file-available' && typeof packet.available === 'boolean') {
+        if (packet.available) file.sources.add(peer);
+        else file.sources.delete(peer);
+        paintFile(current, file);
+        startFilePulls(current);
+      } else if (packet.type === 'file-unavailable') {
+        const pull = current.filePulls.get(peer);
+        if (pull?.file === file && pull.timer) failFilePull(current, peer, 'This device cannot send the file right now.');
       }
     }
 
@@ -896,12 +1099,17 @@
           if (peer) clearAudio(peer);
           current.peers.delete(id);
           if (current !== active) return;
-          for (const direction of ['send', 'receive']) void finishFile(current, id, direction, 'Peer disconnected.');
+          current.fileUploads.delete(id);
+          current.fileRequests.delete(id);
+          failFilePull(current, id, 'Peer disconnected.');
+          for (const file of current.files.values()) paintFile(current, file);
+          startFilePulls(current);
           drawPeople(current);
         },
         message(id, packet) {
           const peer = current.peers.get(id);
           if (current !== active || !peer || !packet) return;
+          if (packet.type) handleFilePacket(current, id, packet);
           if (packet.kind === 'profile') {
             const name = typeof packet.name === 'string' && packet.name.trim().slice(0, 24) || 'Guest';
             const previousName = peer.name;
@@ -965,57 +1173,36 @@
         fileReady(id, direction, ready) {
           const peer = current.peers.get(id);
           if (current !== active || !peer) return;
-          if (direction === 'send') peer.fileReady = ready;
-          if (!ready) void finishFile(current, id, direction, 'File connection closed.');
-          drawPeople(current);
+          if (direction === 'send') {
+            if (!ready) {
+              current.fileUploads.delete(id);
+              current.fileRequests.delete(id);
+            }
+            return;
+          }
+          peer.fileReceive = ready;
+          if (!ready) failFilePull(current, id, 'File connection closed.');
+          for (const file of current.files.values()) paintFile(current, file);
+          startFilePulls(current);
         },
-        fileOffer(id, name, size) {
-          if (current !== active) return;
-          const file = fileCard(current, id, name, size, 'receive');
-          const accept = button('Accept');
-          accept.classList.add('relay-chat-primary');
-          const decline = button('Decline');
-          accept.addEventListener('click', () => void acceptFile(current, id, file, name, size));
-          file.controls.append(accept);
-          if (typeof window.showSaveFilePicker === 'function') {
-            const save = button('Save to disk');
-            save.addEventListener('click', () => void acceptFile(current, id, file, name, size, { saveDirectly: true }));
-            file.controls.append(save);
-          }
-          decline.addEventListener('click', () => {
-            void current.transport?.transfer(id, 'receive')?.reject();
-            void finishFile(current, id, 'receive', 'Declined');
-          });
-          file.controls.append(decline);
-          if (get('auto-images').checked && current.fileTools.previewType(name, size)) {
-            void acceptFile(current, id, file, name, size, { preview: true });
-          }
+        fileOffer(id, size, fileId) {
+          if (active === current) void acceptFilePull(current, id, size, fileId);
         },
         fileUpdate(id, direction, message) {
-          const file = current.files.get(`${direction}/${id}`);
-          if (file) file.detail.textContent = message;
+          const file = current.filePulls.get(id)?.file;
+          if (direction === 'receive' && file) file.detail.textContent = message;
         },
         fileProgress(id, direction, bytes, total) {
-          const file = current.files.get(`${direction}/${id}`);
-          if (!file || total <= 0) return;
+          const file = current.filePulls.get(id)?.file;
+          if (direction !== 'receive' || !file || total <= 0) return;
           const now = performance.now();
-          if (bytes < total && now - (file.lastProgress || 0) < 120) return;
+          if (!file.meter.hidden && bytes < total && now - file.lastProgress < 80) return;
           file.lastProgress = now;
           file.meter.hidden = false;
           file.meter.value = bytes / total;
-          const transfer = current.transport?.transfer(id, direction);
-          if (transfer?.canCancel && !file.controls.childElementCount) {
-            const cancel = button('Cancel');
-            cancel.addEventListener('click', () => { void transfer.cancel(); });
-            file.controls.append(cancel);
-          }
-          file.started ??= now;
-          const seconds = (now - file.started) / 1000;
-          const speed = seconds > 1 ? bytes / seconds : 0;
-          const remaining = speed && bytes < total ? ` · ${formatSize(speed)}/s · ${Math.ceil((total - bytes) / speed)} s left` : '';
-          file.detail.textContent = `${formatSize(bytes)} of ${formatSize(total)}${remaining}`;
+          file.detail.textContent = `${formatSize(bytes)} of ${formatSize(total)}`;
         },
-        fileDone: (...args) => { void finishFile(current, ...args); },
+        fileDone: (...args) => finishFile(current, ...args),
         error(code) {
           if (current !== active) return;
           const messages = {
@@ -1033,37 +1220,42 @@
       const current = active;
       if (!current) return;
       active = null;
-      stopScanning();
+      closeModal(false);
       stopVoice(current, false);
-      current.downloads.forEach(discardDownload);
+      for (const { timer } of current.filePulls.values()) clearTimeout(timer);
+      current.filePulls.clear();
       void current.transport?.close();
+      for (const source of current.fileSources.values()) discardSource(source);
+      current.fileSources.clear();
       timeline.replaceChildren(empty);
+      showReactions();
       empty.hidden = false;
       composer.value = '';
-      inviteFallback.hidden = true;
-      get('open-invite').setAttribute('aria-expanded', 'false');
       get('text-view').hidden = false;
       get('voice-view').hidden = true;
       roomView.hidden = true;
-      lobby.hidden = false;
-      get('lobby-title').textContent = 'Talk in a room';
-      get('create').hidden = false;
-      get('pair-panel').hidden = false;
+      lobbyView.hidden = false;
+      showLobby(false);
       showNavigation(false);
       report('');
       clearTimeout(copyTimer);
       get('invite').textContent = 'Copy invite';
-      if (resumePairing && !narrow.matches) void startPairing();
+      if (resumePairing) void startPairing();
     }
 
     async function openRoom(create) {
       if (active) return;
       if (typeof crypto.randomUUID !== 'function') { report('Open Relay Chat over HTTPS or localhost.'); return; }
-      const password = lobby.elements.password.value;
+      const password = passwordField.value;
       const parsed = create ? { code: crypto.randomUUID().replaceAll('-', ''), protectedRoom: Boolean(password) }
-        : parseInvite(lobby.elements.invite.value);
+        : parseInvite(inviteField.value);
       if (!parsed) { report('Paste a valid invite link or room code.'); return; }
-      if (parsed.protectedRoom && !password) { report('Enter the room password to join.'); lobby.elements.password.focus(); return; }
+      if (parsed.protectedRoom && !password) {
+        showLobby(true, true);
+        report('Enter the room password to join.');
+        passwordField.focus();
+        return;
+      }
       const url = new URL(inviteUrl);
       url.hash = new URLSearchParams({ room: parsed.code, ...(password && { protected: '1' }) });
       const current = {
@@ -1092,28 +1284,26 @@
         seenHistoryIds: new Set(),
         historyDividers: new Set(),
         files: new Map(),
-        downloads: [],
+        fileSources: new Map(),
+        filePulls: new Map(),
+        fileUploads: new Map(),
+        fileRequests: new Map(),
         publicHistory: []
       };
       closePairing();
-      stopScanning();
       active = current;
       get('name').value = current.name;
       get('history').checked = false;
       get('invite-text').value = current.invite;
-      inviteFallback.hidden = true;
-      get('open-invite').setAttribute('aria-expanded', 'false');
       get('text-view').hidden = false;
       get('voice-view').hidden = true;
       roomView.hidden = false;
-      lobby.hidden = true;
-      lobby.elements.password.value = '';
+      lobbyView.hidden = true;
+      passwordField.value = '';
       get('call').disabled = true;
       drawPeople(current);
+      if (activeModal === 'none') get(narrow.matches ? 'scan' : 'open-invite').focus({ preventScroll: true });
       report('Connecting to public relays…');
-      void import(pairingUrl).then(({ drawCode }) => {
-        if (active === current) drawCode(get('invite-qr'), current.invite);
-      }).catch(() => {});
       try {
         const [{ connectChat }, fileTools] = await Promise.all([import(roomUrl), import(filesUrl)]);
         if (active !== current) return;
@@ -1121,20 +1311,29 @@
         const transport = await connectChat({ code: parsed.code, password, callbacks: callbacks(current) });
         if (active !== current) { await transport.close(); return; }
         current.transport = transport;
+        startFilePulls(current);
         for (const id of current.peers.keys()) greet(current, id);
         drawPeople(current);
         if (status.textContent === 'Connecting to public relays…') report('');
+        return current;
       } catch {
         if (active !== current) return;
         leave();
         report('Could not start the room. Open the tool over HTTPS and try again.');
+        inviteField.focus();
       }
     }
 
     get('create').addEventListener('click', () => void openRoom(true), options);
     lobby.addEventListener('submit', event => {
       event.preventDefault();
-      void openRoom(false);
+      const value = inviteField.value.trim();
+      if (value.toLowerCase().startsWith(pairingPrefix)) {
+        const controller = openScanDialog(get('join'), 'Pair with a PC');
+        if (controller) void pairWithPc(value, controller);
+      } else {
+        void openRoom(false);
+      }
     }, options);
     get('nav').addEventListener('click', () => showNavigation(roomView.dataset.navigationOpen !== 'true'), options);
     get('nav-close').addEventListener('click', () => showNavigation(false), options);
@@ -1183,26 +1382,33 @@
 
     function closePairing() {
       clearTimeout(pairRefresh);
+      clearTimeout(pairCopyTimer);
       clearInterval(pairClock);
       pairRefresh = undefined;
       pairClock = undefined;
       pairController?.abort();
       pairController = undefined;
+      get('pair-copy').textContent = 'Copy';
     }
 
     async function startPairing() {
-      if (active || hasIncomingInvite || narrow.matches || pairController) return;
+      if (active || directInvite || narrow.matches || pairController) return;
       const controller = new AbortController();
       pairController = controller;
       get('pair-panel').hidden = false;
       get('pair-status').textContent = 'Preparing pairing code…';
       get('pair-expiry').textContent = '';
+      get('pair-token').value = '';
+      get('pair-preview').hidden = true;
+      get('pair-copy').disabled = true;
       try {
         const { newPairingCode, pairingLifetime, receiveRoomInvite } = await import(pairingUrl);
         if (controller.signal.aborted || active) return;
         const token = newPairingCode(get('pair-qr'));
-        get('pair-token').value = `relay-chat-pair:${token}`;
-        get('pair-status').textContent = 'Waiting for a phone in a room to scan…';
+        get('pair-token').value = pairingPrefix + token;
+        get('pair-preview').hidden = false;
+        get('pair-copy').disabled = false;
+        get('pair-status').textContent = 'Waiting for your phone…';
         const deadline = Date.now() + pairingLifetime;
         const updateClock = () => {
           const left = deadline - Date.now();
@@ -1218,8 +1424,8 @@
         const invitation = await receiveRoomInvite(token, controller.signal, deviceLabel, validateInvite);
         if (controller.signal.aborted || active) return;
         get('pair-status').textContent = 'Invite received. Joining room…';
-        lobby.elements.invite.value = invitation.url;
-        lobby.elements.password.value = invitation.password;
+        inviteField.value = invitation.url;
+        passwordField.value = invitation.password;
         await openRoom(false);
       } catch (error) {
         if (controller.signal.aborted || active) return;
@@ -1229,6 +1435,10 @@
           : expired ? 'Pairing code expired. Refreshing…'
           : (error.message || 'Could not pair with the phone.');
         closePairing();
+        get('pair-expiry').textContent = '';
+        get('pair-token').value = '';
+        get('pair-preview').hidden = true;
+        get('pair-copy').disabled = true;
         if (expired || cancelled) {
           pairRefresh = setTimeout(() => { void startPairing(); }, 250);
         }
@@ -1236,196 +1446,209 @@
     }
 
     get('pair-copy').addEventListener('click', async () => {
+      const controller = pairController;
       const value = get('pair-token').value;
-      if (!value) return;
+      if (!controller || !value) return;
       try {
         await navigator.clipboard.writeText(value);
+        if (controller.signal.aborted) return;
         clearTimeout(pairCopyTimer);
         get('pair-copy').textContent = 'Copied!';
         pairCopyTimer = setTimeout(() => { get('pair-copy').textContent = 'Copy'; }, 2000);
       } catch {
+        if (controller.signal.aborted) return;
         get('pair-token').focus();
         get('pair-token').select();
       }
     }, options);
 
+    get('pair-refresh').addEventListener('click', () => {
+      closePairing();
+      void startPairing();
+    }, options);
+
     narrow.addEventListener('change', () => {
-      if (active || hasIncomingInvite) return;
       if (narrow.matches) closePairing();
       else void startPairing();
     }, options);
 
-    function hideConfirmation(accepted = false) {
-      get('confirm').hidden = true;
-      const done = finishConfirmation;
-      finishConfirmation = undefined;
-      if (done) done(accepted);
+    function setScanStatus(message, allowPaste = false) {
+      get('scan-status').textContent = message;
+      get('scan-paste').hidden = !allowPaste;
+      get('scan-footer').hidden = !message;
     }
 
-    function askConfirmation(pcName) {
-      return new Promise(resolve => {
-        finishConfirmation = resolve;
-        get('confirm-title').textContent = `Invite ${pcName} to this room?`;
-        get('confirm-detail').textContent = 'It will join “Room” and see who is in it. Only do this if the PC is yours or you can see it.';
-        get('confirm').hidden = false;
-        get('confirm-yes').focus();
-      });
-    }
-
-    get('confirm-yes').addEventListener('click', () => hideConfirmation(true), options);
-    get('confirm-no').addEventListener('click', () => {
-      get('scan-status').textContent = 'Cancelling…';
-      hideConfirmation(false);
-    }, options);
-
-    function stopScanning() {
-      hideConfirmation(false);
+    function stopScanner() {
       scanController?.abort();
       scanController = undefined;
-      sendingPair = false;
-      scanned.clear();
-      get('scan-panel').hidden = true;
-      get('scan').setAttribute('aria-expanded', 'false');
-      get('scan-token').value = '';
-      get('scan-status').textContent = '';
-      if (scanTrigger?.isConnected && !scanTrigger.hidden) scanTrigger.focus({ preventScroll: true });
-      scanTrigger = undefined;
+      cameraZoom = undefined;
+      get('scan-preview').hidden = true;
+      get('scan-zoom').hidden = true;
+      setScanStatus('');
     }
 
-    async function handleScannedCode(rawValue, fromManual = false) {
-      const controller = scanController;
-      const value = rawValue.trim();
-      if (!controller || !value || finishConfirmation) return;
+    function openModal(kind, trigger, title) {
+      if (activeModal === kind) return false;
+      if (activeModal === 'scan') stopScanner();
+      activeModal = kind;
+      modalTrigger = trigger;
+      get('scan-title').textContent = title;
+      get('invite-panel').hidden = kind !== 'invite';
+      if (scanPanel.open) get('scan-close').focus();
+      else scanPanel.showModal();
+      return true;
+    }
 
-      const isExplicitPair = value.toLowerCase().startsWith('relay-chat-pair:');
-      const parsedInvite = !isExplicitPair ? parseInvite(value) : null;
-      const looksLikeInviteUrl = Boolean(parsedInvite && (value.includes('#') || value.includes('room=')));
+    function openScanDialog(trigger, title) {
+      if (!openModal('scan', trigger, title)) return;
+      scanController = new AbortController();
+      return scanController;
+    }
 
-      if (looksLikeInviteUrl || (!active && parsedInvite)) {
-        if (active && active.code === parsedInvite.code) {
-          stopScanning();
-          report('You are already in this room.');
+    function closeModal(restoreFocus = true) {
+      if (activeModal === 'none') return;
+      const previous = activeModal;
+      activeModal = 'none';
+      if (previous === 'scan') stopScanner();
+      get('invite-panel').hidden = true;
+      scanPanel.close();
+      if (restoreFocus) {
+        const fallback = active ? get(narrow.matches ? 'nav' : 'open-invite') : inviteField;
+        const focus = modalTrigger?.getClientRects().length ? modalTrigger
+          : previous === 'scan' && active && narrow.matches ? get('scan') : fallback;
+        focus.focus({ preventScroll: true });
+      }
+      modalTrigger = undefined;
+    }
+
+    async function pairWithPc(value, controller) {
+      get('scan-title').textContent = 'Pair with a PC';
+      setScanStatus(active ? 'Contacting the PC…' : 'Opening a room…');
+      try {
+        const { readPairingCode, sendRoomInvite } = await import(pairingUrl);
+        if (controller.signal.aborted) return;
+        const token = readPairingCode(value);
+        if (!token) {
+          setScanStatus('Enter a valid relay-chat-pair: code from the PC.', !active);
           return;
         }
-        stopScanning();
-        if (active) leave(false);
-        lobby.elements.invite.value = value;
-        if (parsedInvite.protectedRoom && !lobby.elements.password.value) {
-          get('lobby-title').textContent = 'Join a room';
-          get('create').hidden = true;
-          get('pair-panel').hidden = true;
-          lobby.elements.password.placeholder = 'Required for this room';
-          lobby.elements.password.focus();
-          report('Enter the room password to join.');
-        } else {
-          await openRoom(false);
-        }
-        return;
-      }
-
-      const { readPairingCode, sendRoomInvite } = await import(pairingUrl);
-      if (controller.signal.aborted) return;
-      const token = readPairingCode(value);
-      if (!token) {
-        if (fromManual) get('scan-status').textContent = 'Enter a valid room invite link or PC pairing code.';
-        return;
-      }
-
-      if (!active) {
-        get('scan-status').textContent = 'Create or join a room first, then scan a PC pairing code to invite it.';
-        return;
-      }
-
-      if (sendingPair || (!fromManual && scanned.has(token))) return;
-      sendingPair = true;
-      scanned.add(token);
-      get('scan-status').textContent = 'Contacting the PC…';
-      try {
-        const accepted = await sendRoomInvite(
-          token,
-          { url: active.invite, password: active.password || '' },
-          controller.signal,
-          askConfirmation
-        );
+        const current = active || await openRoom(true);
         if (controller.signal.aborted) return;
-        if (accepted) {
-          get('scan-status').textContent = 'Invite sent. The PC is joining automatically.';
-          get('scan-token').value = '';
-        } else {
-          scanned.delete(token);
-          get('scan-status').textContent = 'Invitation cancelled.';
+        if (!current) {
+          setScanStatus('Could not open a room. Close this window and try again.');
+          return;
         }
+        setScanStatus('Contacting the PC…');
+        await sendRoomInvite(token, { url: current.invite, password: current.password }, controller.signal);
+        if (controller.signal.aborted) return;
+        if (inviteField.value.trim() === value) inviteField.value = '';
+        closeModal();
+        report('Invite sent. The PC is joining automatically.');
       } catch (error) {
         if (!controller.signal.aborted) {
-          scanned.delete(token);
-          get('scan-status').textContent = error.message || 'Could not contact the PC.';
+          setScanStatus(error.message || 'Could not contact the PC. Close this window and try a fresh code.');
         }
-      } finally {
-        if (scanController === controller) sendingPair = false;
       }
+    }
+
+    function handleScannedCode(rawValue, controller, readPairingCode) {
+      const value = rawValue.trim();
+      if (value.toLowerCase().startsWith(pairingPrefix) && readPairingCode(value)) {
+        get('scan-preview').hidden = true;
+        void pairWithPc(value, controller);
+        return true;
+      }
+      const parsed = parseInvite(value);
+      if (!parsed) return false;
+
+      closeModal();
+      if (active?.code === parsed.code) {
+        report('You are already in this room.');
+        return true;
+      }
+      if (active) leave(false);
+      if (!parsed.protectedRoom) passwordField.value = '';
+      inviteField.value = value;
+      void openRoom(false);
+      return true;
     }
 
     async function openScanner(trigger) {
-      if (scanController) { stopScanning(); return; }
-      const controller = new AbortController();
-      scanController = controller;
-      scanTrigger = trigger;
-      get('scan-panel').hidden = false;
-      get('confirm').hidden = true;
-      get('scan').setAttribute('aria-expanded', 'true');
-      get('scan-status').textContent = 'Starting camera…';
+      const controller = openScanDialog(trigger, 'Scan a code');
+      if (!controller) return;
+      get('scan-preview').hidden = false;
+      setScanStatus('Starting camera…');
       try {
-        const { scanPairingCodes } = await import(pairingUrl);
+        const { scanPairingCodes, readPairingCode } = await import(pairingUrl);
         if (controller.signal.aborted) return;
-        get('scan-status').textContent = '';
-        await scanPairingCodes(get('scan-video'), controller.signal, code => handleScannedCode(code, false));
-      } catch {
-        if (!controller.signal.aborted) {
-          get('scan-status').textContent = 'Camera unavailable. Paste an invite link or PC pairing code below.';
-        }
+        await scanPairingCodes(get('scan-video'), controller.signal, code => handleScannedCode(code, controller, readPairingCode),
+          zoom => {
+            cameraZoom = zoom;
+            const button = get('scan-zoom');
+            button.hidden = !zoom;
+            if (zoom) button.textContent = `${zoom.value}×`;
+            setScanStatus('');
+          });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        get('scan-preview').hidden = true;
+        const message = error.name === 'NotAllowedError' ? 'Camera permission was denied.' : 'The camera is unavailable.';
+        setScanStatus(active ? message + ' Check your camera settings and try again.'
+          : message + ' Paste an invite or pairing code in the lobby instead.', !active);
       }
     }
 
-    get('lobby-scan').addEventListener('click', () => void openScanner(get('lobby-scan')), options);
-    get('scan').addEventListener('click', () => void openScanner(get('scan')), options);
-    get('scan-close').addEventListener('click', stopScanning, options);
-    get('manual-form').addEventListener('submit', event => {
+    get('lobby-scan').addEventListener('click', event => void openScanner(event.currentTarget), options);
+    get('scan').addEventListener('click', event => void openScanner(event.currentTarget), options);
+    get('scan-close').addEventListener('click', () => closeModal(), options);
+    scanPanel.addEventListener('cancel', event => {
       event.preventDefault();
-      void handleScannedCode(get('scan-token').value, true);
+      closeModal();
+    }, options);
+    get('scan-paste').addEventListener('click', () => {
+      closeModal();
+      inviteField.focus();
+    }, options);
+    get('scan-zoom').addEventListener('click', async event => {
+      const zoom = cameraZoom;
+      if (!zoom) return;
+      const button = event.currentTarget;
+      button.disabled = true;
+      await zoom.toggle();
+      if (cameraZoom === zoom) button.textContent = `${zoom.value}×`;
+      button.disabled = false;
     }, options);
 
-    function toggleInvitePanel(forceOpen) {
+    function openInvite(trigger) {
       const current = active;
       if (!current) return;
-      const open = typeof forceOpen === 'boolean' ? forceOpen : inviteFallback.hidden;
-      inviteFallback.hidden = !open;
-      get('open-invite').setAttribute('aria-expanded', String(open));
-      if (open) {
-        get('invite-text').value = current.invite;
-        void import(pairingUrl).then(({ drawCode }) => {
-          if (active === current) drawCode(get('invite-qr'), current.invite);
-        }).catch(() => {});
-      }
+      showNavigation(false);
+      if (!openModal('invite', trigger, 'Room invite')) return;
+      clearTimeout(copyTimer);
+      get('invite').textContent = 'Copy invite';
+      get('invite-text').value = current.invite;
+      const qr = get('invite-qr');
+      qr.hidden = true;
+      void import(pairingUrl).then(({ drawCode }) => {
+        if (active !== current || activeModal !== 'invite') return;
+        drawCode(qr, current.invite);
+        qr.hidden = false;
+      }).catch(() => {});
     }
 
-    get('open-invite').addEventListener('click', () => toggleInvitePanel(), options);
-    get('invite-close').addEventListener('click', () => toggleInvitePanel(false), options);
-    get('drawer-invite').addEventListener('click', () => {
-      showNavigation(false);
-      toggleInvitePanel(true);
-    }, options);
+    get('open-invite').addEventListener('click', event => openInvite(event.currentTarget), options);
+    get('drawer-invite').addEventListener('click', () => openInvite(get('nav')), options);
     get('invite').addEventListener('click', async () => {
       const current = active;
       if (!current) return;
       try {
         await navigator.clipboard.writeText(current.invite);
-        if (active !== current) return;
+        if (active !== current || activeModal !== 'invite') return;
         clearTimeout(copyTimer);
         get('invite').textContent = 'Copied!';
         copyTimer = setTimeout(() => { get('invite').textContent = 'Copy invite'; }, 2000);
       } catch {
-        if (active !== current) return;
-        toggleInvitePanel(true);
+        if (active !== current || activeModal !== 'invite') return;
         const field = get('invite-text');
         field.focus();
         field.select();
@@ -1434,7 +1657,7 @@
 
     function handleLeave() {
       leave();
-      lobby.elements.invite.focus();
+      inviteField.focus();
     }
     get('leave').addEventListener('click', handleLeave, options);
     get('drawer-leave').addEventListener('click', handleLeave, options);
@@ -1448,6 +1671,7 @@
       const target = current && selectedPeer(current);
       if (!transport || !current.peers.size || (target && !current.peers.has(target)) || !text || current.sending) return;
       current.sending = true;
+      updateSend(current);
       const id = crypto.randomUUID();
       const conversation = current.conversation;
       const topic = conversation.slice(5);
@@ -1474,6 +1698,7 @@
         if (active === current) report('Message could not be sent. Try again.');
       } finally {
         current.sending = false;
+        if (current === active) updateSend(current);
       }
     }, options);
 
@@ -1483,14 +1708,17 @@
       const [file] = event.target.files;
       event.target.value = '';
       const current = active;
-      const id = recipient.value;
-      const transfer = current?.transport?.transfer(id, 'send');
-      if (!file) return;
-      if (!transfer || transfer.busy) { report('Wait for your current upload to this person to finish.'); return; }
-      fileCard(current, id, file.name, file.size, 'send');
-      selectConversation(current, dm(id));
-      report('');
-      void transfer.offer(file);
+      if (!file || !current?.transport || !current.peers.size || selectedPeer(current)) return;
+      const fileId = crypto.randomUUID().replaceAll('-', '');
+      const offer = {
+        type: 'file-offer', fileId, channelId: current.conversation.slice(5),
+        name: file.name.slice(0, 255), size: file.size, mimeType: file.type.slice(0, 127),
+        senderId: current.transport.id
+      };
+      current.fileSources.set(fileId, { blob: file, own: true });
+      fileCard(current, offer);
+      showAttach(false);
+      broadcast(current, offer);
     }, options);
 
     get('call').addEventListener('click', async () => {
@@ -1557,14 +1785,15 @@
 
     window.addEventListener('pagehide', event => {
       closePairing();
-      stopScanning();
+      closeModal();
       if (!event.persisted) leave(false);
       else if (active) stopVoice(active);
     }, options);
 
-    if (!hasIncomingInvite && !narrow.matches) {
-      void startPairing();
-    }
+    window.addEventListener('pageshow', event => {
+      if (event.persisted) void startPairing();
+    }, options);
+    void startPairing();
 
     return () => {
       events.abort();

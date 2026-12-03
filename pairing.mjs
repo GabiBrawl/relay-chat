@@ -81,9 +81,8 @@ export function receiveRoomInvite(token, signal, displayName, validateInvite) {
   }, pairingLifetime);
 }
 
-export function sendRoomInvite(token, invitation, signal, confirm) {
+export function sendRoomInvite(token, invitation, signal) {
   let target;
-  let confirming = false;
   let sent = false;
   return pairingLink(token, signal, (room, action, finish) => {
     room.onPeerJoin(({ peerId }) => {
@@ -94,16 +93,9 @@ export function sendRoomInvite(token, invitation, signal, confirm) {
     action.onMessage(async (message, { peerId }) => {
       if (peerId !== target) return;
       if (sent && message?.kind === 'received') finish(null, true);
-      if (message?.kind !== 'device' || confirming) return;
-      confirming = true;
+      if (message?.kind !== 'device' || sent || signal.aborted) return;
+      sent = true;
       try {
-        const name = typeof message.name === 'string' && message.name.trim().slice(0, 24) || 'this PC';
-        if (!await confirm(name) || signal.aborted) {
-          await action.send({ kind: 'cancel' }, { target }).catch(() => {});
-          finish(null, false);
-          return;
-        }
-        sent = true;
         await action.send({ ...invitation, kind: 'invite' }, { target });
       } catch (error) {
         finish(error);
@@ -112,8 +104,40 @@ export function sendRoomInvite(token, invitation, signal, confirm) {
   });
 }
 
-export async function scanPairingCodes(video, signal, onCode) {
-  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+async function configureCamera(track, signal) {
+  const capabilities = track?.getCapabilities?.();
+  const range = capabilities?.zoom;
+  const min = Math.max(1, range?.min ?? 1);
+  const max = Math.min(2, range?.max ?? 1);
+  if (capabilities?.focusMode?.includes('continuous')) {
+    await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+  }
+  if (!range || max < min || signal.aborted) return;
+  const applyZoom = zoom => track.applyConstraints({ advanced: [{ zoom }] });
+  try {
+    await applyZoom(max);
+  } catch {
+    return;
+  }
+  if (max === min) return;
+  let value = max;
+  return {
+    get value() { return value; },
+    async toggle() {
+      if (signal.aborted) return;
+      const next = value === max ? min : max;
+      try {
+        await applyZoom(next);
+        value = next;
+      } catch {
+        // Keep the last working zoom if the device rejects the change.
+      }
+    }
+  };
+}
+
+export async function scanPairingCodes(video, signal, onCode, onReady) {
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
   const stop = () => {
     stream.getTracks().forEach(track => track.stop());
     if (video.srcObject === stream) {
@@ -127,6 +151,10 @@ export async function scanPairingCodes(video, signal, onCode) {
   video.hidden = false;
   try {
     await video.play();
+    if (signal.aborted) return;
+    const zoom = await configureCamera(stream.getVideoTracks()[0], signal).catch(() => {});
+    if (signal.aborted) return;
+    onReady(zoom);
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d', { willReadFrequently: true });
     while (!signal.aborted) {
@@ -137,7 +165,7 @@ export async function scanPairingCodes(video, signal, onCode) {
         context.drawImage(video, 0, 0, canvas.width, canvas.height);
         const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
         const result = window.jsQR(pixels.data, pixels.width, pixels.height, { inversionAttempts: 'dontInvert' });
-        if (result?.data) await onCode(result.data);
+        if (result?.data && onCode(result.data)) return;
       }
       await new Promise(resolve => setTimeout(resolve, 220));
     }
