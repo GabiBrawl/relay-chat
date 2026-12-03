@@ -1,6 +1,7 @@
 import { memoryLimit } from './lib/transfer.mjs';
 
 const previewLimit = 12 * 1024 * 1024;
+const writeBatchSize = 256 * 1024;
 const directoryName = 'relay-chat-receive';
 const stagedNames = new Set();
 export function isImagePreview(mimeType, size) {
@@ -63,11 +64,24 @@ async function browserStage() {
     const handle = await directory.getFileHandle(name, { create: true });
     const writer = typeof handle.createWritable === 'function' ? await handle.createWritable() : await workerStage(name);
     let closed = false;
+    const buffer = new Uint8Array(writeBatchSize);
+    let buffered = 0;
+    async function flush() {
+      if (!buffered) return;
+      await writer.write(buffer.subarray(0, buffered));
+      buffered = 0;
+    }
     void pruneStages(directory).catch(() => {});
     return {
       hasDigest: Boolean(writer.hasDigest),
-      write: data => writer.write(data),
+      async write(data) {
+        if (buffered + data.byteLength > buffer.byteLength) await flush();
+        buffer.set(data, buffered);
+        buffered += data.byteLength;
+      },
+      flush,
       async close() {
+        await flush();
         const digest = await writer.close();
         closed = true;
         return digest;

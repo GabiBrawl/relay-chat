@@ -2,10 +2,11 @@ import { joinRoom } from './lib/nostr.bundle.mjs';
 import { createTransfer } from './lib/transfer.mjs';
 
 export const roomLimit = 8;
-const fileBufferThreshold = 64 * 1024;
+const fileBufferLimit = 2 * 1024 * 1024;
+const fileBufferThreshold = fileBufferLimit / 2;
 
 async function sendChunk(channel, data, signal) {
-  if (channel.bufferedAmount > channel.bufferedAmountLowThreshold) {
+  if (channel.bufferedAmount > fileBufferLimit) {
     await new Promise((resolve, reject) => {
       const events = new AbortController();
       const finish = error => {
@@ -19,6 +20,7 @@ async function sendChunk(channel, data, signal) {
       if (signal.aborted || channel.readyState !== 'open') fail();
     });
   }
+  if (signal.aborted || channel.readyState !== 'open') throw new Error('File connection closed.');
   channel.send(data);
 }
 
@@ -75,6 +77,8 @@ export async function connectChat({ code, password, callbacks }) {
       channel.bufferedAmountLowThreshold = fileBufferThreshold;
       const lifetime = new AbortController();
       const transfer = createTransfer({
+        maxMessageSize: connection.sctp?.maxMessageSize,
+        allowLargeWindow: () => peers.size === 1,
         send: data => sendChunk(channel, data, lifetime.signal),
         offer(name, size, metadata) {
           if (direction === 'receive') callbacks.fileOffer(peerId, size, metadata.id);

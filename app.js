@@ -12,7 +12,11 @@
   const roomPattern = /^[a-f0-9]{32}$/;
   const fileIdPattern = /^[a-f0-9]{32}$/;
   const messagePattern = /^[a-f0-9-]{36}$/;
-  const reactions = [['👍', 'Thumbs up'], ['❤️', 'Heart'], ['😂', 'Laugh']];
+  const reactions = [
+    ['👍', 'Thumbs up'], ['❤️', 'Heart'], ['😂', 'Laugh'], ['🔥', 'Fire'],
+    ['🎉', 'Celebrate'], ['👏', 'Applause'], ['🙌', 'High five'], ['👀', 'Eyes'],
+    ['😮', 'Surprised'], ['😢', 'Sad'], ['🤔', 'Thinking'], ['💯', 'Absolutely']
+  ];
   const messageLimit = 2000;
   const historyLimit = 60;
   const topicPattern = /^[a-z0-9][a-z0-9-]{0,23}$/;
@@ -70,7 +74,21 @@
             <div class="relay-chat-room-heading">
               <h1 class="relay-chat-desktop-title">Relay Chat</h1>
               <h2 class="relay-chat-mobile-title" data-chat-mobile-title># general</h2>
-              <p data-chat-connection role="status"></p>
+              <div class="relay-chat-room-meta">
+                <p data-chat-connection role="status"></p>
+                <details class="relay-chat-security" data-chat-security>
+                  <summary>
+                    <span class="sr-only">Room security. </span>
+                    <span class="relay-chat-security-meter" aria-hidden="true"><i></i><i></i><i></i></span>
+                    <span data-chat-security-label></span>
+                  </summary>
+                  <div class="relay-chat-security-details">
+                    <h2>Room security</h2>
+                    <p data-chat-security-detail></p>
+                    <p>WebRTC encrypts chat, files, and calls in transit and checks for tampering. Relay Chat does not verify who is on the other end.</p>
+                  </div>
+                </details>
+              </div>
             </div>
             <div class="relay-chat-actions">
               <button type="button" class="relay-chat-button relay-chat-desktop-only" data-chat-open-invite aria-haspopup="dialog">Invite QR &amp; link</button>
@@ -95,13 +113,9 @@
                 <p class="relay-chat-empty" data-chat-empty>Messages will appear here. Open Invite to bring someone in.</p>
               </div>
               <form class="relay-chat-compose" data-chat-compose>
-                <div class="relay-chat-attach" data-chat-attach-panel hidden>
-                  <span data-chat-attach-label></span>
-                  <button type="button" class="relay-chat-button" data-chat-pick>Choose file</button>
-                  <input type="file" data-chat-file hidden>
-                </div>
+                <input type="file" data-chat-file hidden>
                 <div class="relay-chat-compose-row">
-                  <button type="button" class="relay-chat-button relay-chat-icon-button relay-chat-plus" data-chat-attach aria-label="Attach a file" aria-expanded="false" disabled>${clipIcon}</button>
+                  <button type="button" class="relay-chat-button relay-chat-icon-button relay-chat-plus" data-chat-attach aria-label="Attach a file" disabled>${clipIcon}</button>
                   <label class="sr-only" for="relay-chat-message">Message</label>
                   <input id="relay-chat-message" data-chat-message maxlength="${messageLimit}" placeholder="Write a message" autocomplete="off" disabled>
                   <button type="submit" class="relay-chat-button relay-chat-send" data-chat-send disabled>Send</button>
@@ -154,6 +168,10 @@
                 <label><input type="checkbox" data-chat-auto-images> Auto-receive image previews up to 12 MiB</label>
                 <label><input type="checkbox" data-chat-history> Share recent channel messages with newcomers</label>
               </section>
+              <section class="relay-chat-rail-section relay-chat-transfer-settings" aria-label="File transfers">
+                <h3>File transfers</h3>
+                <ul class="relay-chat-upload-rates" data-chat-upload-rates aria-label="Active uploads"></ul>
+              </section>
               <form class="relay-chat-rail-section relay-chat-identity" data-chat-identity>
                 <label for="relay-chat-name">Display name
                   <span class="relay-chat-identity-row">
@@ -195,6 +213,10 @@
           </div>
         </dialog>
 
+        <div class="relay-chat-pair-toast" data-chat-pair-toast role="status" hidden>
+          <span class="relay-chat-pair-indicator" aria-hidden="true"></span>
+          <span data-chat-pair-toast-text></span>
+        </div>
         <p class="relay-chat-status" data-chat-status role="status"></p>
         <p class="relay-chat-privacy"><strong>Messages stay in this tab.</strong> Public Nostr relays help peers connect. Chat, files, and audio go directly between devices, and peers can see each other’s IP addresses.</p>
       </section>`;
@@ -259,7 +281,6 @@
     const empty = get('empty');
     const composer = get('message');
     const status = get('status');
-    const attachPanel = get('attach-panel');
     const scanPanel = get('scan-panel');
     const inviteField = lobby.elements.invite;
     const passwordField = lobby.elements.password;
@@ -268,6 +289,7 @@
     let active;
     let copyTimer;
     let pairCopyTimer;
+    let pairToastTimer;
     let audioContext;
     let pairController;
     let pairRefresh;
@@ -390,6 +412,10 @@
       if (!current.transport || !peer || peer.greeted) return;
       peer.greeted = true;
       profile(current, id);
+      if (current.pairingReceipt?.peerId === id) {
+        broadcast(current, { kind: 'pairing-ready', nonce: current.pairingReceipt.nonce }, id);
+        current.pairingReceipt = undefined;
+      }
       if (get('history').checked) {
         for (const entry of current.publicHistory) {
           broadcast(current, {
@@ -453,7 +479,6 @@
       empty.hidden = found;
       empty.textContent = direct ? 'No direct messages yet.' : 'No messages in this channel yet.';
       get('conversation').textContent = conversationLabel(current);
-      showAttach(false);
       drawPeople(current);
       timeline.scrollTop = timeline.scrollHeight;
     }
@@ -563,7 +588,6 @@
       }));
       drawVoice(current);
       get('attach').disabled = Boolean(direct) || !current.transport || !count;
-      if (get('attach').disabled) showAttach(false);
     }
 
     function updateSend(current) {
@@ -572,10 +596,19 @@
 
     composer.addEventListener('input', () => updateSend(active), options);
 
-    function showAttach(open) {
-      if (open && active) get('attach-label').textContent = `Attach to ${conversationLabel(active)}`;
-      attachPanel.hidden = !open;
-      get('attach').setAttribute('aria-expanded', String(open));
+    function showRoomSecurity(password) {
+      const meter = get('security');
+      const shortOrRepetitive = [...password].length < 15 || /^(.{1,8})\1+$/su.test(password);
+      meter.open = false;
+      meter.dataset.level = password ? (shortOrRepetitive ? '2' : '3') : '1';
+      get('security-label').textContent = password
+        ? (shortOrRepetitive ? 'Short or repeated password' : 'Long password')
+        : 'Invite link only';
+      get('security-detail').textContent = !password
+        ? 'Anyone with the invite link can join. Set a room password for extra protection during connection setup.'
+        : shortOrRepetitive
+          ? 'Your password protects the connection setup, but short or repetitive passwords are easier to guess.'
+          : 'Your password protects the connection setup. Length helps, and a unique password is harder to guess.';
     }
 
     function append(current, row, conversation, beforeLive = false) {
@@ -623,8 +656,10 @@
       openReactions?.setAttribute('data-reactions-open', '');
     }
 
-    root.addEventListener('pointerdown', event => {
+    root.addEventListener('click', event => {
       if (openReactions && !openReactions.contains(event.target)) showReactions();
+      const security = get('security');
+      if (security.open && !security.contains(event.target)) security.open = false;
     }, options);
 
     function recordPublicHistory(current, entry) {
@@ -641,7 +676,6 @@
       const { earlier = false, authorName = '', sharerName = '', timestamp = Date.now() } = options;
       if (current.seenMessageIds.has(id)) return;
       current.seenMessageIds.add(id);
-      const key = `${author}/${id}`;
       const isOwn = author === current.transport?.id;
       const resolvedName = isOwn
         ? current.name
@@ -657,28 +691,32 @@
       row.addEventListener('click', event => {
         if ((narrow.matches || touchReactions.matches) && !event.target.closest('button')) showReactions(row);
       });
-      const tray = node('div', 'relay-chat-reactions');
+      const pills = node('div', 'relay-chat-reactions');
+      const pad = node('div', 'relay-chat-reaction-pad');
+      pad.setAttribute('role', 'group');
+      pad.setAttribute('aria-label', 'Add a reaction');
       const votes = reactions.map(() => new Set());
-      const reactionButtons = reactions.map(([emoji, label], index) => {
+      function toggleReaction(index) {
+        if (current !== active || !current.transport) return;
+        const self = current.transport.id;
+        const selected = !votes[index].has(self);
+        const packet = { kind: 'reaction', author, id, index, selected };
+        updateReaction(current, packet, self);
+        const target = conversation.startsWith('dm/') ? conversation.slice(3) : undefined;
+        if (!target || current.peers.has(target)) {
+          broadcast(current, { ...packet, ...(target && { to: target }) }, target);
+        }
+      }
+      const buttons = reactions.map(([emoji, label], index) => {
         const element = button(emoji);
         element.setAttribute('aria-label', label);
         element.setAttribute('aria-pressed', 'false');
-        element.addEventListener('click', event => {
-          if (current !== active || !current.transport) return;
-          const self = current.transport.id;
-          const selected = !votes[index].has(self);
-          updateReaction(current, { author, id, index, selected }, self);
-          const target = conversation.startsWith('dm/') ? conversation.slice(3) : undefined;
-          if (!target || current.peers.has(target)) {
-            broadcast(current, { kind: 'reaction', author, id, index, selected, ...(target && { to: target }) }, target);
-          }
-          if (event.detail && !narrow.matches && !touchReactions.matches) element.blur();
-        });
-        tray.append(element);
+        element.addEventListener('click', () => toggleReaction(index));
+        pad.append(element);
         return element;
       });
-      row.append(tray);
-      current.messages.set(id, { votes, reactionButtons, row, conversation, key });
+      row.append(pills, pad);
+      current.messages.set(id, { author, votes, buttons, pills, counted: new Map(), toggleReaction, row, conversation });
       if (current.messages.size > 300) {
         const oldest = current.messages.keys().next().value;
         current.messages.get(oldest).row.remove();
@@ -695,16 +733,27 @@
       if (typeof author !== 'string' || typeof id !== 'string' || !Number.isInteger(index) ||
           index < 0 || index >= reactions.length || typeof selected !== 'boolean') return;
       const message = current.messages.get(id);
-      if (!message) return;
+      if (!message || message.author !== author) return;
       if (message.conversation.startsWith('dm/') && reactor !== current.transport?.id &&
           message.conversation !== dm(reactor)) return;
       const votes = message.votes[index];
       if (selected) votes.add(reactor);
       else votes.delete(reactor);
-      const element = message.reactionButtons[index];
-      element.textContent = votes.size ? `${reactions[index][0]} ${votes.size}` : reactions[index][0];
-      element.toggleAttribute('data-counted', votes.size > 0);
-      element.setAttribute('aria-pressed', String(votes.has(current.transport?.id)));
+      const pressed = String(votes.has(current.transport?.id));
+      message.buttons[index].setAttribute('aria-pressed', pressed);
+      let pill = message.counted.get(index);
+      if (!pill && votes.size) {
+        const [emoji, label] = reactions[index];
+        pill = button(emoji);
+        pill.setAttribute('aria-label', label);
+        pill.addEventListener('click', () => message.toggleReaction(index));
+        message.counted.set(index, pill);
+        message.pills.append(pill);
+      }
+      if (!pill) return;
+      pill.textContent = `${reactions[index][0]} ${votes.size}`;
+      pill.hidden = !votes.size;
+      pill.setAttribute('aria-pressed', pressed);
     }
 
     function formatSize(size) {
@@ -867,7 +916,7 @@
     function trimFileCache(current) {
       const cached = [...current.fileSources].filter(([, source]) => !source.own);
       if (cached.length <= 8) return;
-      const uploading = new Set(current.fileUploads.values());
+      const uploading = new Set(Array.from(current.fileUploads.values(), upload => upload.fileId));
       for (const [fileId, source] of cached.slice(0, cached.length - 8)) {
         if (uploading.has(fileId)) continue;
         current.fileSources.delete(fileId);
@@ -879,9 +928,14 @@
       }
     }
 
+    function removeUpload(current, peer) {
+      current.fileUploads.get(peer)?.row.remove();
+      current.fileUploads.delete(peer);
+    }
+
     function finishFile(current, peer, direction, message, { blob, writer, fileId, integrity } = {}) {
       if (direction === 'send') {
-        current.fileUploads.delete(peer);
+        removeUpload(current, peer);
         const next = current.fileRequests.get(peer);
         current.fileRequests.delete(peer);
         if (active === current) {
@@ -936,7 +990,12 @@
       }
       const file = current.files.get(fileId);
       const blob = source.own ? source.blob : new File([source.blob], file.name, { type: file.mimeType });
-      current.fileUploads.set(peer, fileId);
+      const name = `${file.name} → ${current.peers.get(peer)?.name || 'Guest'}`;
+      const row = node('li');
+      const detail = node('span', '', 'Starting upload…');
+      row.append(node('strong', '', name), detail);
+      get('upload-rates').append(row);
+      current.fileUploads.set(peer, { fileId, row, detail, sampleTime: performance.now(), sampleBytes: 0 });
       void transfer.offer(blob, { id: fileId, expireOffer: true });
     }
 
@@ -1099,7 +1158,7 @@
           if (peer) clearAudio(peer);
           current.peers.delete(id);
           if (current !== active) return;
-          current.fileUploads.delete(id);
+          removeUpload(current, id);
           current.fileRequests.delete(id);
           failFilePull(current, id, 'Peer disconnected.');
           for (const file of current.files.values()) paintFile(current, file);
@@ -1109,6 +1168,13 @@
         message(id, packet) {
           const peer = current.peers.get(id);
           if (current !== active || !peer || !packet) return;
+          if (packet.kind === 'pairing-ready' && current.awaitingPc && current.awaitingPc.nonce === packet.nonce) {
+            current.awaitingPc.connected = true;
+            if (current.awaitingPc.delivered) {
+              current.awaitingPc = undefined;
+              showPairToast('connected');
+            }
+          }
           if (packet.type) handleFilePacket(current, id, packet);
           if (packet.kind === 'profile') {
             const name = typeof packet.name === 'string' && packet.name.trim().slice(0, 24) || 'Guest';
@@ -1175,7 +1241,7 @@
           if (current !== active || !peer) return;
           if (direction === 'send') {
             if (!ready) {
-              current.fileUploads.delete(id);
+              removeUpload(current, id);
               current.fileRequests.delete(id);
             }
             return;
@@ -1193,9 +1259,22 @@
           if (direction === 'receive' && file) file.detail.textContent = message;
         },
         fileProgress(id, direction, bytes, total) {
-          const file = current.filePulls.get(id)?.file;
-          if (direction !== 'receive' || !file || total <= 0) return;
+          if (active !== current || total <= 0) return;
           const now = performance.now();
+          if (direction === 'send') {
+            const upload = current.fileUploads.get(id);
+            if (!upload) return;
+            const elapsed = now - upload.sampleTime;
+            if (elapsed < 500 && bytes < total && upload.rate !== undefined) return;
+            upload.rate = (bytes - upload.sampleBytes) / Math.max(elapsed, 1) * 1000;
+            upload.sampleTime = now;
+            upload.sampleBytes = bytes;
+            const chunkBytes = current.transport?.transfer(id, 'send')?.chunkBytes;
+            upload.detail.textContent = `${formatSize(upload.rate)}/s · ${sizeFormat.format(bytes / total * 100)}%${chunkBytes ? ` · ${formatSize(chunkBytes)} chunks` : ''}`;
+            return;
+          }
+          const file = current.filePulls.get(id)?.file;
+          if (!file) return;
           if (!file.meter.hidden && bytes < total && now - file.lastProgress < 80) return;
           file.lastProgress = now;
           file.meter.hidden = false;
@@ -1220,6 +1299,8 @@
       const current = active;
       if (!current) return;
       active = null;
+      get('upload-rates').replaceChildren();
+      hidePairToast();
       closeModal(false);
       stopVoice(current, false);
       for (const { timer } of current.filePulls.values()) clearTimeout(timer);
@@ -1243,7 +1324,7 @@
       if (resumePairing) void startPairing();
     }
 
-    async function openRoom(create) {
+    async function openRoom(create, pairingReceipt) {
       if (active) return;
       if (typeof crypto.randomUUID !== 'function') { report('Open Relay Chat over HTTPS or localhost.'); return; }
       const password = passwordField.value;
@@ -1263,6 +1344,7 @@
         name: nickname() || `Guest-${crypto.randomUUID().slice(0, 4)}`,
         invite: url.href,
         password,
+        pairingReceipt,
         peers: new Map(),
         names: new Map(),
         directChats: new Set(),
@@ -1292,6 +1374,7 @@
       };
       closePairing();
       active = current;
+      showRoomSecurity(password);
       get('name').value = current.name;
       get('history').checked = false;
       get('invite-text').value = current.invite;
@@ -1304,11 +1387,18 @@
       drawPeople(current);
       if (activeModal === 'none') get(narrow.matches ? 'scan' : 'open-invite').focus({ preventScroll: true });
       report('Connecting to public relays…');
+      current.ready = connectRoom(current);
+      return current.ready;
+    }
+
+    async function connectRoom(current) {
       try {
         const [{ connectChat }, fileTools] = await Promise.all([import(roomUrl), import(filesUrl)]);
         if (active !== current) return;
         current.fileTools = fileTools;
-        const transport = await connectChat({ code: parsed.code, password, callbacks: callbacks(current) });
+        const transport = await connectChat({
+          code: current.code, password: current.password, callbacks: callbacks(current)
+        });
         if (active !== current) { await transport.close(); return; }
         current.transport = transport;
         startFilePulls(current);
@@ -1426,7 +1516,10 @@
         get('pair-status').textContent = 'Invite received. Joining room…';
         inviteField.value = invitation.url;
         passwordField.value = invitation.password;
-        await openRoom(false);
+        const { receipt } = invitation;
+        const validReceipt = typeof receipt?.nonce === 'string' && messagePattern.test(receipt.nonce) &&
+          typeof receipt.peerId === 'string' && receipt.peerId.length > 0 && receipt.peerId.length <= 128;
+        await openRoom(false, validReceipt ? receipt : undefined);
       } catch (error) {
         if (controller.signal.aborted || active) return;
         const expired = /timed out/i.test(error?.message || '');
@@ -1521,9 +1614,25 @@
       modalTrigger = undefined;
     }
 
+    function hidePairToast() {
+      clearTimeout(pairToastTimer);
+      get('pair-toast').hidden = true;
+    }
+
+    function showPairToast(state) {
+      const toast = get('pair-toast');
+      clearTimeout(pairToastTimer);
+      toast.dataset.state = state;
+      toast.hidden = false;
+      get('pair-toast-text').textContent = state === 'connected' ? 'PC connected' : 'Connecting PC…';
+      pairToastTimer = setTimeout(hidePairToast, state === 'connected' ? 2200 : 15000);
+    }
+
     async function pairWithPc(value, controller) {
       get('scan-title').textContent = 'Pair with a PC';
       setScanStatus(active ? 'Contacting the PC…' : 'Opening a room…');
+      let current;
+      let attempt;
       try {
         const { readPairingCode, sendRoomInvite } = await import(pairingUrl);
         if (controller.signal.aborted) return;
@@ -1532,22 +1641,33 @@
           setScanStatus('Enter a valid relay-chat-pair: code from the PC.', !active);
           return;
         }
-        const current = active || await openRoom(true);
+        current = active ? await active.ready : await openRoom(true);
         if (controller.signal.aborted) return;
         if (!current) {
           setScanStatus('Could not open a room. Close this window and try again.');
           return;
         }
         setScanStatus('Contacting the PC…');
-        await sendRoomInvite(token, { url: current.invite, password: current.password }, controller.signal);
+        hidePairToast();
+        attempt = { nonce: crypto.randomUUID(), connected: false, delivered: false };
+        current.awaitingPc = attempt;
+        await sendRoomInvite(token, {
+          url: current.invite,
+          password: current.password,
+          receipt: { nonce: attempt.nonce, peerId: current.transport.id }
+        }, controller.signal);
         if (controller.signal.aborted) return;
         if (inviteField.value.trim() === value) inviteField.value = '';
+        attempt.delivered = true;
+        if (attempt.connected) current.awaitingPc = undefined;
         closeModal();
-        report('Invite sent. The PC is joining automatically.');
+        showPairToast(attempt.connected ? 'connected' : 'connecting');
       } catch (error) {
         if (!controller.signal.aborted) {
           setScanStatus(error.message || 'Could not contact the PC. Close this window and try a fresh code.');
         }
+      } finally {
+        if (attempt && !attempt.delivered && current.awaitingPc === attempt) current.awaitingPc = undefined;
       }
     }
 
@@ -1702,8 +1822,7 @@
       }
     }, options);
 
-    get('attach').addEventListener('click', () => showAttach(attachPanel.hidden), options);
-    get('pick').addEventListener('click', () => get('file').click(), options);
+    get('attach').addEventListener('click', () => get('file').click(), options);
     get('file').addEventListener('change', event => {
       const [file] = event.target.files;
       event.target.value = '';
@@ -1717,7 +1836,6 @@
       };
       current.fileSources.set(fileId, { blob: file, own: true });
       fileCard(current, offer);
-      showAttach(false);
       broadcast(current, offer);
     }, options);
 
@@ -1784,6 +1902,7 @@
     }, options);
 
     window.addEventListener('pagehide', event => {
+      hidePairToast();
       closePairing();
       closeModal();
       if (!event.persisted) leave(false);
