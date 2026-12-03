@@ -1,7 +1,8 @@
 import { memoryLimit } from './lib/transfer.mjs';
 
 const previewLimit = 12 * 1024 * 1024;
-const writeBatchSize = 256 * 1024;
+const writeBatchSize = 1024 * 1024;
+const workerQueueLimit = 8 * 1024 * 1024;
 const directoryName = 'relay-chat-receive';
 const stagedNames = new Set();
 export function isImagePreview(mimeType, size) {
@@ -20,35 +21,111 @@ async function pruneStages(directory) {
 
 async function workerStage(name) {
   const worker = new Worker(new URL('./lib/storage-worker.mjs', import.meta.url), { type: 'module' });
-  let pending;
-  function finish(error, result) {
-    const request = pending;
-    if (!request) return;
-    pending = null;
-    clearTimeout(request.timer);
-    if (error) request.reject(error);
-    else request.resolve(result);
+  const pending = [];
+  let inFlightBytes = 0;
+  let stallTimer;
+  let workerError;
+  let drainWaiter;
+
+  function clearStall() {
+    clearTimeout(stallTimer);
+    stallTimer = undefined;
   }
-  function request(action, bytes) {
-    return new Promise((resolve, reject) => {
-      pending = { resolve, reject, timer: setTimeout(() => finish(new Error('Browser storage stopped responding.')), 20000) };
-      try { worker.postMessage({ action, directoryName, name, bytes }); } catch (error) { finish(error); }
-    });
+
+  function armStall() {
+    clearStall();
+    if (!pending.length) return;
+    stallTimer = setTimeout(() => terminate(new Error('Browser storage stopped responding.')), 20000);
   }
-  function terminate() {
-    finish(new Error('The receiver closed browser storage.'));
+
+  function terminate(reason = new Error('The receiver closed browser storage.')) {
+    clearStall();
+    workerError ??= reason;
+    while (pending.length) pending.shift().reject(reason);
+    if (drainWaiter) {
+      const wake = drainWaiter;
+      drainWaiter = undefined;
+      wake.reject(reason);
+    }
     worker.terminate();
   }
-  worker.onmessage = ({ data }) => finish(data.error ? new DOMException(data.error.message, data.error.name) : null, data);
-  worker.onerror = event => finish(new Error(event.message || 'Browser storage stopped responding.'));
-  try { await request('open'); } catch (error) { terminate(); throw error; }
+
+  function enqueue(action, bytes, transfer = []) {
+    if (workerError) return Promise.reject(workerError);
+    return new Promise((resolve, reject) => {
+      const size = bytes?.byteLength ?? 0;
+      inFlightBytes += size;
+      pending.push({ resolve, reject, size });
+      armStall();
+      try {
+        worker.postMessage({ action, directoryName, name, bytes }, transfer);
+      } catch (error) {
+        inFlightBytes -= size;
+        pending.pop();
+        armStall();
+        reject(error);
+      }
+    });
+  }
+
+  worker.onmessage = ({ data }) => {
+    const request = pending.shift();
+    if (!request) return;
+    inFlightBytes -= request.size;
+    armStall();
+    if (data.error) {
+      const error = new DOMException(data.error.message, data.error.name);
+      workerError ??= error;
+      request.reject(error);
+      if (drainWaiter) {
+        const wake = drainWaiter;
+        drainWaiter = undefined;
+        wake.reject(error);
+      }
+      return;
+    }
+    request.resolve(data);
+    if (drainWaiter && inFlightBytes < workerQueueLimit) {
+      const wake = drainWaiter;
+      drainWaiter = undefined;
+      wake.resolve();
+    }
+  };
+  worker.onerror = event => terminate(new Error(event.message || 'Browser storage stopped responding.'));
+
+  try {
+    await enqueue('open');
+  } catch (error) {
+    terminate(error);
+    throw error;
+  }
+
+  function drain() {
+    if (workerError) return Promise.reject(workerError);
+    if (inFlightBytes < workerQueueLimit) return Promise.resolve();
+    return new Promise((resolve, reject) => { drainWaiter = { resolve, reject }; });
+  }
+
   return {
     hasDigest: true,
-    write: bytes => request('write', bytes),
-    async close() {
-      try { return (await request('close')).sha256; } finally { terminate(); }
+    streamed: true,
+    drain,
+    write(bytes) {
+      const done = enqueue('write', bytes, [bytes.buffer]);
+      done.catch(() => {});
+      return inFlightBytes >= workerQueueLimit ? drain() : undefined;
     },
-    abort: terminate
+    async reset() {
+      await enqueue('reset');
+    },
+    async close() {
+      try {
+        return (await enqueue('close')).sha256;
+      } finally {
+        terminate();
+      }
+    },
+    abort: () => terminate()
   };
 }
 
@@ -62,12 +139,33 @@ async function browserStage() {
   };
   try {
     const handle = await directory.getFileHandle(name, { create: true });
-    const writer = typeof handle.createWritable === 'function' ? await handle.createWritable() : await workerStage(name);
+    let writer;
+    if (typeof Worker === 'function') {
+      try { writer = await workerStage(name); } catch {}
+    }
+    if (!writer) {
+      if (typeof handle.createWritable !== 'function') throw new Error('Browser storage is unavailable.');
+      writer = await handle.createWritable();
+    }
     let closed = false;
-    const buffer = new Uint8Array(writeBatchSize);
+    let buffer = new Uint8Array(writeBatchSize);
     let buffered = 0;
-    async function flush() {
-      if (!buffered) return;
+    async function flush(force = false) {
+      if (!buffered) {
+        if (writer.drain) await writer.drain();
+        return;
+      }
+      if (writer.streamed && !force && buffered < buffer.byteLength) {
+        await writer.drain();
+        return;
+      }
+      if (writer.streamed) {
+        const chunk = buffered === buffer.byteLength ? buffer : buffer.subarray(0, buffered).slice();
+        buffer = new Uint8Array(writeBatchSize);
+        buffered = 0;
+        await writer.write(chunk);
+        return;
+      }
       await writer.write(buffer.subarray(0, buffered));
       buffered = 0;
     }
@@ -75,13 +173,17 @@ async function browserStage() {
     return {
       hasDigest: Boolean(writer.hasDigest),
       async write(data) {
-        if (buffered + data.byteLength > buffer.byteLength) await flush();
+        if (buffered + data.byteLength > buffer.byteLength) await flush(true);
         buffer.set(data, buffered);
         buffered += data.byteLength;
       },
-      flush,
+      flush: () => flush(false),
+      async reset() {
+        buffered = 0;
+        await writer.reset?.();
+      },
       async close() {
-        await flush();
+        await flush(true);
         const digest = await writer.close();
         closed = true;
         return digest;

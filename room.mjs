@@ -2,7 +2,7 @@ import { joinRoom } from './lib/nostr.bundle.mjs';
 import { createTransfer } from './lib/transfer.mjs';
 
 export const roomLimit = 8;
-const fileBufferLimit = 2 * 1024 * 1024;
+const fileBufferLimit = 1024 * 1024;
 const fileBufferThreshold = fileBufferLimit / 2;
 
 async function sendChunk(channel, data, signal) {
