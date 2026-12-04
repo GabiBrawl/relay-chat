@@ -5,6 +5,37 @@ export const roomLimit = 8;
 const fileBufferLimit = 1024 * 1024;
 const fileBufferThreshold = fileBufferLimit / 2;
 
+export function extractDtlsFingerprints(sdp) {
+  if (!sdp || typeof sdp !== 'string') return [];
+  const fingerprints = new Set();
+  for (const match of sdp.matchAll(/^a=fingerprint:([^\r\n]+)$/gm)) {
+    const value = match[1]?.trim().toLowerCase();
+    if (value) fingerprints.add(value);
+  }
+  return [...fingerprints].sort();
+}
+
+export async function derivePeerVerification(roomCode, selfId, localDtls, peerId, remoteDtls) {
+  if (!selfId || !peerId || !localDtls.length || !remoteDtls.length || !globalThis.crypto?.subtle) return null;
+  const localEntry = [selfId, ...localDtls];
+  const remoteEntry = [peerId, ...remoteDtls];
+  const pair = selfId < peerId ? [localEntry, remoteEntry] : [remoteEntry, localEntry];
+  const payload = new TextEncoder().encode(JSON.stringify(['relay-chat-sas-v1', roomCode, pair]));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', payload));
+  const hex = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+  const view = new DataView(digest.buffer);
+  const groups = [];
+  for (let index = 0; index < 4; index += 1) {
+    groups.push(String(view.getUint32(index * 4) % 10000).padStart(4, '0'));
+  }
+  return {
+    code: groups.join(' '),
+    digest: hex,
+    localKey: localDtls.join(','),
+    remoteKey: remoteDtls.join(',')
+  };
+}
+
 async function sendChunk(channel, data, signal) {
   if (channel.bufferedAmount > fileBufferLimit) {
     await new Promise((resolve, reject) => {
@@ -24,11 +55,11 @@ async function sendChunk(channel, data, signal) {
   channel.send(data);
 }
 
-export async function connectChat({ code, password, callbacks }) {
+export async function connectChat({ code, password, direct = false, callbacks }) {
   const room = joinRoom({
     appId: 'gabibrawl-portfolio-relay-chat-v1',
     identity: 'none',
-    maxUsers: roomLimit,
+    maxUsers: direct ? 2 : roomLimit,
     ...(password && { password }),
     rtcConfig: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
   }, code);
@@ -108,6 +139,25 @@ export async function connectChat({ code, password, callbacks }) {
     for (const [direction, id] of [['send', first ? 64 : 65], ['receive', first ? 65 : 64]]) {
       try { bindFiles(direction, id); } catch { callbacks.fileReady(peerId, direction, false); }
     }
+    let verifySeq = 0;
+    async function syncVerification() {
+      const localDtls = extractDtlsFingerprints(connection.localDescription?.sdp);
+      const remoteDtls = extractDtlsFingerprints(connection.remoteDescription?.sdp);
+      if (!localDtls.length || !remoteDtls.length) return;
+      const localKey = localDtls.join(',');
+      const remoteKey = remoteDtls.join(',');
+      if (peer.verification && peer.verification.localKey === localKey && peer.verification.remoteKey === remoteKey) return;
+      const seq = ++verifySeq;
+      const info = await derivePeerVerification(code, self.peerId, localDtls, peerId, remoteDtls);
+      if (!info || closed || seq !== verifySeq || peer.events.signal.aborted || !peers.has(peerId)) return;
+      const tampered = Boolean(peer.verification && peer.verification.digest !== info.digest);
+      peer.verification = info;
+      callbacks.peerVerify?.(peerId, { code: info.code, digest: info.digest, tampered });
+    }
+    void syncVerification();
+    connection.addEventListener('signalingstatechange', () => {
+      if (connection.signalingState === 'stable') void syncVerification();
+    }, { signal: peer.events.signal });
   }, { replay: true });
   room.onPeerLeave(({ peerId }) => removePeer(peerId));
   room.onError(({ code: error }) => callbacks.error(error));
