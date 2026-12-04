@@ -2,16 +2,38 @@ import { joinRoom } from './lib/nostr.bundle.mjs';
 
 const prefix = 'relay-chat-pair:';
 const codePattern = /^[a-f0-9]{32}$/;
+const appUrl = new URL('./', import.meta.url);
+const productionUrl = new URL('https://chat.gabibrawl.dev/');
+const legacyOrigin = 'https://www.gabibrawl.dev';
 export const pairingLifetime = 120000;
+
+function isAppUrl(url) {
+  const isChatPage = [appUrl, productionUrl].some(app =>
+    url.origin === app.origin && (url.pathname === app.pathname || url.pathname === `${app.pathname}index.html`));
+  const isLegacyPage = url.origin === legacyOrigin && (
+    ['/tool-pages/relay-chat/', '/tool-pages/relay-chat/index.html'].includes(url.pathname) ||
+    (['/', '/index.html'].includes(url.pathname) && url.searchParams.get('tools') === 'relay-chat')
+  );
+  return isChatPage || isLegacyPage;
+}
+
+function pairingLinkUrl(token) {
+  const url = new URL(appUrl);
+  url.hash = new URLSearchParams({ pair: token });
+  return url.href;
+}
 
 export function drawCode(canvas, value) {
   const qr = window.qrcodegen.QrCode.encodeText(value, window.qrcodegen.QrCode.Ecc.LOW);
   const scale = 5;
   canvas.width = canvas.height = (qr.size + 8) * scale;
+  const styles = getComputedStyle(canvas);
+  const light = styles.getPropertyValue('--chat-ink').trim() || styles.getPropertyValue('--primary').trim() || '#e8e4d9';
+  const dark = styles.getPropertyValue('--chat-surface').trim() || styles.getPropertyValue('--background').trim() || '#0a0a0a';
   const context = canvas.getContext('2d');
-  context.fillStyle = '#fff';
+  context.fillStyle = light;
   context.fillRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = '#000';
+  context.fillStyle = dark;
   for (let y = 0; y < qr.size; y += 1) {
     for (let x = 0; x < qr.size; x += 1) {
       if (qr.getModule(x, y)) context.fillRect((x + 4) * scale, (y + 4) * scale, scale, scale);
@@ -21,14 +43,26 @@ export function drawCode(canvas, value) {
 
 export function newPairingCode(canvas) {
   const token = crypto.randomUUID().replaceAll('-', '');
-  drawCode(canvas, prefix + token);
+  drawCode(canvas, pairingLinkUrl(token));
   return token;
 }
 
-export function readPairingCode(value) {
+export function readPairingCode(value, { allowBare = true } = {}) {
   const raw = value.trim();
-  const body = raw.toLowerCase().startsWith(prefix) ? raw.slice(prefix.length) : raw;
-  const token = body.replaceAll('-', '').toLowerCase();
+  if (raw.toLowerCase().startsWith(prefix)) {
+    const token = raw.slice(prefix.length).replaceAll('-', '').toLowerCase();
+    return codePattern.test(token) ? token : '';
+  }
+  try {
+    const url = new URL(raw, appUrl);
+    if (isAppUrl(url)) {
+      const params = new URLSearchParams(url.hash.slice(1));
+      const token = (params.get('pair') || '').replaceAll('-', '').toLowerCase();
+      return codePattern.test(token) ? token : '';
+    }
+  } catch {}
+  if (!allowBare) return '';
+  const token = raw.replaceAll('-', '').toLowerCase();
   return codePattern.test(token) ? token : '';
 }
 

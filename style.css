@@ -194,7 +194,6 @@ body {
 }
 
 .relay-chat-intro-lead {
-  max-width: 34ch;
   font-size: 1.05rem;
 }
 
@@ -222,17 +221,55 @@ body {
   text-transform: uppercase;
 }
 
-.relay-chat-pair-qr-wrap {
+.relay-chat-pair-qr-box {
   justify-self: center;
-  padding: 4px;
-  background: #fff;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+
+.relay-chat-pair-qr-wrap {
+  position: relative;
+  background: var(--chat-ink);
+  transition: background-color 140ms ease;
 }
 
 .relay-chat-pair-qr-wrap canvas {
   display: block;
-  width: 144px;
+  width: 191px;
   height: auto;
   image-rendering: pixelated;
+  transition: opacity 140ms ease;
+}
+
+.relay-chat .relay-chat-pair-refresh {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  border-color: var(--chat-ink);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.relay-chat-pair-qr-wrap:is(:hover, :focus-within),
+.relay-chat-pair-qr-box[data-expired="true"] .relay-chat-pair-qr-wrap {
+  background: var(--chat-surface);
+}
+
+.relay-chat-pair-qr-wrap:is(:hover, :focus-within) canvas {
+  opacity: .3;
+}
+
+.relay-chat-pair-qr-box[data-expired="true"] .relay-chat-pair-qr-wrap canvas {
+  opacity: .18;
+}
+
+.relay-chat-pair-qr-wrap:is(:hover, :focus-within) .relay-chat-pair-refresh,
+.relay-chat-pair-qr-box[data-expired="true"] .relay-chat-pair-refresh {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .relay-chat-pair-details {
@@ -254,26 +291,23 @@ body {
   font: .9rem/1.3 ui-monospace, monospace;
 }
 
-.relay-chat-pair-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  font: .83rem/1.3 ui-monospace, monospace;
-}
-
 .relay-chat-pair-expiry {
-  color: var(--chat-accent);
+  color: var(--chat-muted);
+  font: .83rem/1.3 ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
-.relay-chat-pair-meta button {
-  margin-left: auto;
+.relay-chat-pair-qr-box[data-expired="true"] .relay-chat-pair-expiry {
+  color: var(--chat-muted);
 }
 
 .relay-chat-pair-details [data-chat-pair-status] {
   font: .8rem/1.35 ui-monospace, monospace;
+}
+
+.relay-chat-pair-details [data-chat-pair-status]:empty {
+  display: none;
 }
 
 .relay-chat-join {
@@ -417,7 +451,7 @@ body {
   width: min(100%, 220px);
   height: auto;
   justify-self: center;
-  background: #fff;
+  background: var(--chat-ink);
   image-rendering: pixelated;
 }
 
@@ -1097,7 +1131,6 @@ body:has(.relay-chat-scanner[open]) {
 .relay-chat-scan-guide {
   position: relative;
   z-index: 1;
-  max-width: 34ch;
   text-align: center;
   color: var(--chat-ink);
   text-shadow: 0 1px 6px #000;

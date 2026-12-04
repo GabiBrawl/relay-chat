@@ -28,6 +28,7 @@
   const clipIcon = `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M12.8 5.2L6.9 11.1a1.75 1.75 0 0 0 2.48 2.48l6.2-6.2a3.2 3.2 0 1 0-4.53-4.53L4.5 9.4a4.65 4.65 0 0 0 6.58 6.58l5.1-5.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/></svg>`;
   const micIcon = `<svg width="17" height="17" viewBox="0 0 18 18" fill="none" aria-hidden="true"><rect x="6.25" y="2" width="5.5" height="9" rx="2.75" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 8.5a5.5 5.5 0 0 0 11 0M9 14v2.5M6.5 16.5h5" stroke="currentColor" stroke-width="1.6"/></svg>`;
   const micMutedIcon = `<svg width="17" height="17" viewBox="0 0 18 18" fill="none" aria-hidden="true"><rect x="6.25" y="2" width="5.5" height="9" rx="2.75" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 8.5a5.5 5.5 0 0 0 11 0M9 14v2.5M6.5 16.5h5M2.5 2.5l13 13" stroke="currentColor" stroke-width="1.6"/></svg>`;
+  const refreshIcon = `<svg width="20" height="20" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M14.5 9a5.5 5.5 0 1 1-1.6-3.9M9.7 5.1h3.2V1.9" stroke="currentColor" stroke-width="1.7" stroke-linecap="square"/></svg>`;
 
   function render() {
     return `
@@ -43,25 +44,24 @@
             </div>
             <div class="relay-chat-join">
               <label data-chat-invite-entry>Have an invite? <input name="invite" maxlength="2048" placeholder="Invite link, room or pairing code" spellcheck="false" autocomplete="off"></label>
-              <label data-chat-password-entry>Room password <input name="password" maxlength="128" type="password" placeholder="Optional" autocomplete="off"></label>
+              <label data-chat-password-entry>Room encryption password <input name="password" maxlength="128" type="password" placeholder="Optional" autocomplete="off"></label>
               <button type="submit" class="relay-chat-button" data-chat-join>Join</button>
               <button type="button" class="relay-chat-button" data-chat-cancel-invite hidden>Cancel</button>
             </div>
           </form>
           <section class="relay-chat-pairing" data-chat-pair-panel aria-labelledby="relay-chat-pair-title">
             <h2 id="relay-chat-pair-title">Pairing code</h2>
-            <p>Scan with Relay Chat on your phone. The PC joins your current room, or both devices start a new one.</p>
             <div class="relay-chat-pair-details">
-              <div class="relay-chat-pair-qr-wrap" data-chat-pair-preview hidden>
-                <canvas data-chat-pair-qr role="img" aria-label="PC pairing QR code"></canvas>
+              <div class="relay-chat-pair-qr-box" data-chat-pair-preview hidden>
+                <div class="relay-chat-pair-qr-wrap">
+                  <canvas data-chat-pair-qr role="img" aria-label="PC pairing QR code"></canvas>
+                  <button type="button" class="relay-chat-button relay-chat-icon-button relay-chat-pair-refresh" data-chat-pair-refresh aria-label="New pairing code" title="New code">${refreshIcon}</button>
+                </div>
+                <span class="relay-chat-pair-expiry" data-chat-pair-expiry></span>
               </div>
               <div class="relay-chat-code-row">
                 <input data-chat-pair-token readonly aria-label="Pairing code text">
                 <button type="button" class="relay-chat-button" data-chat-pair-copy disabled>Copy</button>
-              </div>
-              <div class="relay-chat-pair-meta">
-                <span class="relay-chat-pair-expiry" data-chat-pair-expiry></span>
-                <button type="button" class="relay-chat-button" data-chat-pair-refresh>New code</button>
               </div>
               <p role="status" data-chat-pair-status></p>
             </div>
@@ -91,7 +91,7 @@
               </div>
             </div>
             <div class="relay-chat-actions">
-              <button type="button" class="relay-chat-button relay-chat-desktop-only" data-chat-open-invite aria-haspopup="dialog">Invite QR &amp; link</button>
+              <button type="button" class="relay-chat-button relay-chat-desktop-only" data-chat-open-invite aria-haspopup="dialog">Invite people</button>
               <button type="button" class="relay-chat-button relay-chat-scan-btn" data-chat-scan aria-label="Scan a code" aria-haspopup="dialog">${scanIcon}</button>
               <button type="button" class="relay-chat-button relay-chat-desktop-only" data-chat-leave>Leave room</button>
             </div>
@@ -235,18 +235,39 @@
     return element;
   }
 
+  function isAppUrl(url) {
+    const isChatPage = [inviteUrl, productionUrl].some(app =>
+      url.origin === app.origin && (url.pathname === app.pathname || url.pathname === `${app.pathname}index.html`));
+    const isLegacyPage = url.origin === legacyOrigin && (
+      ['/tool-pages/relay-chat/', '/tool-pages/relay-chat/index.html'].includes(url.pathname) ||
+      (['/', '/index.html'].includes(url.pathname) && url.searchParams.get('tools') === 'relay-chat')
+    );
+    return isChatPage || isLegacyPage;
+  }
+
+  function parsePairing(value) {
+    const raw = value.trim();
+    if (raw.toLowerCase().startsWith(pairingPrefix)) {
+      const token = raw.slice(pairingPrefix.length).replaceAll('-', '').toLowerCase();
+      return roomPattern.test(token) ? token : '';
+    }
+    try {
+      const url = new URL(raw, window.location.href);
+      if (!isAppUrl(url)) return '';
+      const params = new URLSearchParams(url.hash.slice(1));
+      const token = (params.get('pair') || '').replaceAll('-', '').toLowerCase();
+      return roomPattern.test(token) ? token : '';
+    } catch {
+      return '';
+    }
+  }
+
   function parseInvite(value) {
     const raw = value.trim();
     if (roomPattern.test(raw)) return { code: raw, protectedRoom: false };
     try {
       const url = new URL(raw, window.location.href);
-      const isChatPage = [inviteUrl, productionUrl].some(app =>
-        url.origin === app.origin && (url.pathname === app.pathname || url.pathname === `${app.pathname}index.html`));
-      const isLegacyPage = url.origin === legacyOrigin && (
-        ['/tool-pages/relay-chat/', '/tool-pages/relay-chat/index.html'].includes(url.pathname) ||
-        (['/', '/index.html'].includes(url.pathname) && url.searchParams.get('tools') === 'relay-chat')
-      );
-      if (!isChatPage && !isLegacyPage) return null;
+      if (!isAppUrl(url)) return null;
       const params = new URLSearchParams(url.hash.slice(1));
       const code = params.get('room');
       if (roomPattern.test(code || '')) return { code, protectedRoom: params.get('protected') === '1' };
@@ -286,13 +307,14 @@
     const passwordField = lobby.elements.password;
     const state = new URLSearchParams(window.location.hash.slice(1));
     let directInvite = roomPattern.test(state.get('room') || '');
+    const initialPair = (state.get('pair') || '').replaceAll('-', '').toLowerCase();
+    const hasInitialPair = !directInvite && roomPattern.test(initialPair);
     let active;
     let copyTimer;
     let pairCopyTimer;
     let pairToastTimer;
     let audioContext;
     let pairController;
-    let pairRefresh;
     let pairClock;
     let scanController;
     let activeModal = 'none';
@@ -337,6 +359,12 @@
     if (directInvite) {
       inviteField.value = window.location.href;
       showLobby(true, state.get('protected') === '1');
+    } else if (hasInitialPair) {
+      const url = new URL(window.location.href);
+      const params = new URLSearchParams(url.hash.slice(1));
+      params.delete('pair');
+      url.hash = params.toString();
+      history.replaceState(history.state, '', url);
     }
 
     get('cancel-invite').addEventListener('click', () => {
@@ -602,8 +630,8 @@
       meter.open = false;
       meter.dataset.level = password ? (shortOrRepetitive ? '2' : '3') : '1';
       get('security-label').textContent = password
-        ? (shortOrRepetitive ? 'Short or repeated password' : 'Long password')
-        : 'Invite link only';
+        ? (shortOrRepetitive ? 'Unsecure password' : 'Secure password')
+        : 'No password encryption';
       get('security-detail').textContent = !password
         ? 'Anyone with the invite link can join. Set a room password for extra protection during connection setup.'
         : shortOrRepetitive
@@ -1418,7 +1446,7 @@
     lobby.addEventListener('submit', event => {
       event.preventDefault();
       const value = inviteField.value.trim();
-      if (value.toLowerCase().startsWith(pairingPrefix)) {
+      if (parsePairing(value)) {
         const controller = openScanDialog(get('join'), 'Pair with a PC');
         if (controller) void pairWithPc(value, controller);
       } else {
@@ -1471,10 +1499,8 @@
     }, options);
 
     function closePairing() {
-      clearTimeout(pairRefresh);
       clearTimeout(pairCopyTimer);
       clearInterval(pairClock);
-      pairRefresh = undefined;
       pairClock = undefined;
       pairController?.abort();
       pairController = undefined;
@@ -1490,6 +1516,7 @@
       get('pair-expiry').textContent = '';
       get('pair-token').value = '';
       get('pair-preview').hidden = true;
+      get('pair-preview').removeAttribute('data-expired');
       get('pair-copy').disabled = true;
       try {
         const { newPairingCode, pairingLifetime, receiveRoomInvite } = await import(pairingUrl);
@@ -1498,11 +1525,11 @@
         get('pair-token').value = pairingPrefix + token;
         get('pair-preview').hidden = false;
         get('pair-copy').disabled = false;
-        get('pair-status').textContent = 'Waiting for your phone…';
+        get('pair-status').textContent = '';
         const deadline = Date.now() + pairingLifetime;
         const updateClock = () => {
           const left = deadline - Date.now();
-          get('pair-expiry').textContent = left > 0 ? `Expires in ${formatCountdown(left)}` : 'Refreshing…';
+          get('pair-expiry').textContent = left > 0 ? `Expires in ${formatCountdown(left)}` : 'Code expired';
         };
         updateClock();
         pairClock = setInterval(updateClock, 1000);
@@ -1524,16 +1551,17 @@
         if (controller.signal.aborted || active) return;
         const expired = /timed out/i.test(error?.message || '');
         const cancelled = error?.code === 'cancelled';
-        get('pair-status').textContent = cancelled ? 'Invitation cancelled. Refreshing code…'
-          : expired ? 'Pairing code expired. Refreshing…'
-          : (error.message || 'Could not pair with the phone.');
+        const hasQr = !get('pair-preview').hidden;
         closePairing();
-        get('pair-expiry').textContent = '';
         get('pair-token').value = '';
-        get('pair-preview').hidden = true;
         get('pair-copy').disabled = true;
-        if (expired || cancelled) {
-          pairRefresh = setTimeout(() => { void startPairing(); }, 250);
+        if (hasQr) {
+          get('pair-preview').dataset.expired = 'true';
+          get('pair-expiry').textContent = expired ? 'Code expired' : cancelled ? 'Pairing cancelled' : 'Code unavailable';
+          get('pair-status').textContent = expired ? '' : cancelled ? 'Invitation cancelled on the phone.' : (error.message || 'Could not pair with the phone.');
+        } else {
+          get('pair-expiry').textContent = '';
+          get('pair-status').textContent = error.message || 'Could not pair with the phone.';
         }
       }
     }
@@ -1673,7 +1701,7 @@
 
     function handleScannedCode(rawValue, controller, readPairingCode) {
       const value = rawValue.trim();
-      if (value.toLowerCase().startsWith(pairingPrefix) && readPairingCode(value)) {
+      if (readPairingCode(value, { allowBare: false })) {
         get('scan-preview').hidden = true;
         void pairWithPc(value, controller);
         return true;
@@ -1912,7 +1940,12 @@
     window.addEventListener('pageshow', event => {
       if (event.persisted) void startPairing();
     }, options);
-    void startPairing();
+    if (hasInitialPair) {
+      const controller = openScanDialog(get('lobby-scan'), 'Pair with a PC');
+      if (controller) void pairWithPc(pairingPrefix + initialPair, controller);
+    } else {
+      void startPairing();
+    }
 
     return () => {
       events.abort();
