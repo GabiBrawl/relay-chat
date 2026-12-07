@@ -1,4 +1,5 @@
 import { memoryLimit } from './lib/transfer.mjs';
+export { fileArchive } from './lib/file-archive.mjs';
 
 const previewLimit = 12 * 1024 * 1024;
 const writeBatchSize = 1024 * 1024;

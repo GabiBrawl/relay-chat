@@ -141,6 +141,7 @@
             </div>
             <button type="button" class="relay-chat-button relay-chat-icon-button relay-chat-mobile-shield" data-chat-shield aria-label="Room security: Link only" title="Link only" aria-haspopup="dialog">${shieldIcon}</button>
             <div class="relay-chat-actions">
+              <button type="button" class="relay-chat-button relay-chat-icon-button relay-chat-desktop-only" data-chat-room-settings aria-label="Room settings" title="Settings" aria-haspopup="dialog">${settingsIcon}</button>
               <button type="button" class="relay-chat-button relay-chat-desktop-only" data-chat-open-invite aria-haspopup="dialog">Invite people</button>
               <button type="button" class="relay-chat-button relay-chat-desktop-only" data-chat-leave>Leave room</button>
             </div>
@@ -172,9 +173,9 @@
                 </div>
               </div>
               <form class="relay-chat-compose" data-chat-compose>
-                <input type="file" data-chat-file hidden>
+                <input type="file" data-chat-file multiple hidden>
                 <div class="relay-chat-compose-row">
-                  <button type="button" class="relay-chat-button relay-chat-icon-button relay-chat-plus" data-chat-attach aria-label="Attach a file" disabled>${clipIcon}</button>
+                  <button type="button" class="relay-chat-button relay-chat-icon-button relay-chat-plus" data-chat-attach aria-label="Attach files" disabled>${clipIcon}</button>
                   <label class="sr-only" for="relay-chat-message">Message</label>
                   <input id="relay-chat-message" data-chat-message maxlength="${messageLimit}" placeholder="Write a message" autocomplete="off" disabled>
                   <button type="submit" class="relay-chat-button relay-chat-send" data-chat-send aria-label="Send message" disabled>${sendIcon}</button>
@@ -233,27 +234,6 @@
                   <h3>File transfers</h3>
                   <ul class="relay-chat-upload-rates" data-chat-upload-rates aria-label="Active uploads"></ul>
                 </section>
-                <div data-chat-settings-home></div>
-                <div class="relay-chat-settings" data-room-section="settings" data-chat-settings-section>
-                  <form class="relay-chat-rail-section relay-chat-identity" data-chat-identity>
-                    <h3>Profile</h3>
-                    <label for="relay-chat-name">Display name
-                      <span class="relay-chat-identity-row">
-                        <input id="relay-chat-name" data-chat-name maxlength="24" autocomplete="nickname">
-                        <button type="submit" class="relay-chat-button">Rename</button>
-                      </span>
-                    </label>
-                  </form>
-                  <section class="relay-chat-rail-section relay-chat-preferences" aria-label="Chat preferences">
-                    <h3>Privacy</h3>
-                    <label><input type="checkbox" data-chat-auto-images> Auto-receive image previews up to 12 MiB</label>
-                    <label data-chat-history-option><input type="checkbox" data-chat-history> Share recent channel messages with newcomers</label>
-                  </section>
-                  <section class="relay-chat-rail-section relay-chat-preferences" aria-label="Sound">
-                    <h3>Sound</h3>
-                    <label><input type="checkbox" data-chat-chime checked> Message chime</label>
-                  </section>
-                </div>
               </div>
               <section class="relay-chat-rail-section relay-chat-drawer-actions">
                 <button type="button" class="relay-chat-button relay-chat-danger" data-chat-drawer-leave>Leave room</button>
@@ -312,8 +292,27 @@
           </div>
           <div class="relay-chat-channel-sheet" data-chat-channel-panel hidden></div>
           <div class="relay-chat-settings-sheet" data-chat-settings-panel hidden>
-            <div data-chat-settings-slot></div>
-            <div class="relay-chat-direct-sheet-actions">
+            <div class="relay-chat-settings" data-room-section="settings" data-chat-settings-section>
+              <form class="relay-chat-rail-section relay-chat-identity" data-chat-identity>
+                <h3>Profile</h3>
+                <label for="relay-chat-name">Display name
+                  <span class="relay-chat-identity-row">
+                    <input id="relay-chat-name" data-chat-name maxlength="24" autocomplete="nickname">
+                    <button type="submit" class="relay-chat-button">Rename</button>
+                  </span>
+                </label>
+              </form>
+              <section class="relay-chat-rail-section relay-chat-preferences" aria-label="Chat preferences">
+                <h3>Privacy</h3>
+                <label><input type="checkbox" data-chat-auto-images> Auto-receive image previews up to 12 MiB</label>
+                <label data-chat-history-option><input type="checkbox" data-chat-history> Share recent channel messages with newcomers</label>
+              </section>
+              <section class="relay-chat-rail-section relay-chat-preferences" aria-label="Sound">
+                <h3>Sound</h3>
+                <label><input type="checkbox" data-chat-chime checked> Message chime</label>
+              </section>
+            </div>
+            <div class="relay-chat-settings-sheet-actions">
               <button type="button" class="relay-chat-button" data-chat-settings-invite aria-haspopup="dialog">Share invite</button>
               <button type="button" class="relay-chat-button relay-chat-mobile-control" data-chat-settings-scan>${scanIcon} Scan a code</button>
               <button type="button" class="relay-chat-button relay-chat-danger" data-chat-settings-leave>Leave chat</button>
@@ -489,7 +488,6 @@
     const initialPair = (state.get('pair') || '').replaceAll('-', '').toLowerCase();
     const hasInitialPair = !directInvite && roomPattern.test(initialPair);
     let active;
-    let copyTimer;
     let verifyCopyTimer;
     let pairCopyTimer;
     let connectToastTimer;
@@ -1031,6 +1029,20 @@
     }
 
     function drawPeople(current) {
+      let unreadChannels = false;
+      let unreadPeople = false;
+      for (const key of current.unread.keys()) {
+        unreadChannels ||= key.startsWith('room/');
+        unreadPeople ||= key.startsWith('dm/');
+        if (unreadChannels && unreadPeople) break;
+      }
+      for (const [tab, label, unread] of [['chats', 'Chats', unreadChannels], ['people', 'People', unreadPeople]]) {
+        const button = root.querySelector(`[data-chat-tab="${tab}"]`);
+        button.toggleAttribute('data-unread', unread);
+        if (unread) button.setAttribute('aria-label', `${label}, unread messages`);
+        else button.removeAttribute('aria-label');
+      }
+
       const list = get('people');
       const items = [];
       const selfRow = node('li', 'relay-chat-person-self');
@@ -1341,22 +1353,116 @@
       return `${sizeFormat.format(size / 1024 ** power)} ${units[power]}`;
     }
 
+    function fileBatch(current, offer, conversation, own, person) {
+      if (!offer.batchId) return;
+      const key = JSON.stringify([offer.senderId, conversation, offer.batchId]);
+      const existing = current.fileBatches.get(key);
+      if (existing) {
+        return existing.count === offer.batchSize && existing.files.length < existing.count ? existing : undefined;
+      }
+      const row = messageRow(person, own);
+      const card = node('div', 'relay-chat-attachments');
+      const header = node('div', 'relay-chat-attachments-header');
+      const toggle = button('');
+      toggle.classList.add('relay-chat-attachments-toggle');
+      toggle.innerHTML = chevronIcon;
+      const summary = node('span', 'relay-chat-attachments-summary');
+      const total = node('span', 'relay-chat-file-size');
+      summary.append(node('strong', '', `${offer.batchSize} attachments`), total);
+      toggle.append(summary);
+      const download = button('');
+      download.classList.add('relay-chat-primary', 'relay-chat-attachments-download');
+      download.innerHTML = downloadIcon;
+      download.append('Download all');
+      download.title = 'Download attachments as a TAR archive';
+      download.hidden = own;
+      header.append(toggle, download);
+      const status = node('p', 'relay-chat-attachments-status');
+      status.setAttribute('role', 'status');
+      const list = node('ul', 'relay-chat-attachments-list');
+      list.setAttribute('role', 'list');
+      list.id = `attachments-${offer.fileId}`;
+      list.hidden = offer.batchSize > 3;
+      toggle.setAttribute('aria-controls', list.id);
+      toggle.setAttribute('aria-expanded', String(!list.hidden));
+      toggle.addEventListener('click', () => {
+        list.hidden = !list.hidden;
+        toggle.setAttribute('aria-expanded', String(!list.hidden));
+      });
+      card.append(header, status, list);
+      row.append(card);
+      const batch = { row, list, total, bytes: 0, flagged: 0, download, status, files: [], count: offer.batchSize, own };
+      current.fileBatches.set(key, batch);
+      download.addEventListener('click', () => {
+        if (active !== current || download.disabled) return;
+        if (batch.archive) {
+          downloadLink('attachments.tar', batch.archive.url);
+          return;
+        }
+        batch.error = '';
+        for (const file of batch.files) queueFile(current, file, 'batch');
+        batch.downloading = true;
+        paintFileBatch(current, batch);
+        startFilePulls(current);
+      });
+      return batch;
+    }
+
+    function paintFileBatch(current, batch) {
+      if (batch.own) return;
+      if (batch.files.length < batch.count) {
+        batch.download.disabled = true;
+        batch.status.textContent = `${batch.files.length} of ${batch.count} attachments listed`;
+        return;
+      }
+      if (batch.downloading) {
+        const remaining = batch.files.filter(file => !current.fileSources.has(file.fileId));
+        if (remaining.some(file => file.intent)) {
+          batch.download.disabled = true;
+          batch.status.textContent = `Receiving ${batch.count - remaining.length} of ${batch.count} files…`;
+          return;
+        }
+        batch.downloading = false;
+        if (remaining.length) {
+          batch.error = 'Some files could not be received. Try Download all again.';
+        } else {
+          try {
+            const archive = current.fileTools.fileArchive(batch.files.map(file => ({
+              name: file.name,
+              blob: current.fileSources.get(file.fileId).blob
+            })));
+            batch.archive = { url: URL.createObjectURL(archive) };
+            downloadLink('attachments.tar', batch.archive.url);
+          } catch {
+            batch.error = 'Could not create the archive. Try again or download files individually.';
+          }
+        }
+      }
+      batch.download.disabled = !batch.archive && batch.files.some(file => !file.ready);
+      batch.status.textContent = batch.error || (batch.download.disabled ? 'Waiting for all attachments to be available.' : '');
+    }
+
     function fileCard(current, offer) {
       const { senderId, channelId, fileId, name, size } = offer;
       const directPeer = offer.directPeer || offer.to || '';
       const own = senderId === current.transport?.id;
       const person = own ? current.name : current.names.get(senderId) || current.peers.get(senderId)?.name || 'Guest';
-      const row = messageRow(person, own);
-      const body = node('div', 'relay-chat-file');
+      const conversation = offer.conversation || (directPeer ? dm(directPeer) : `room/${channelId}`);
+      const batch = fileBatch(current, offer, conversation, own, person);
+      const row = batch?.row || messageRow(person, own);
+      const nearEnd = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 110;
+      const body = node(batch ? 'li' : 'div', 'relay-chat-file');
+      if (!batch) body.classList.add('relay-chat-attachments');
       const detail = node('p', 'relay-chat-file-meta');
       const meter = node('progress');
       meter.max = 1;
       meter.hidden = true;
       meter.setAttribute('aria-label', 'File download progress');
       const download = button('');
-      download.classList.add('relay-chat-icon-button');
+      download.classList.add('relay-chat-icon-button', 'relay-chat-file-download');
       download.innerHTML = downloadIcon;
       download.setAttribute('aria-label', `Download ${name}`);
+      download.title = `Download ${name}`;
       const cancel = button('Cancel');
       cancel.hidden = true;
       const header = node('div', 'relay-chat-file-row');
@@ -1365,22 +1471,40 @@
       const info = node('div', 'relay-chat-file-info');
       const filename = node('strong', '', name);
       filename.title = name;
-      info.append(filename, node('p', 'relay-chat-file-size', own ? `${formatSize(size)} ? Sent` : formatSize(size)));
-      header.append(icon, info, download);
-      body.append(header);
-      if (!own && (riskyFileExtension.test(name.trim()) || riskyFileType.test(offer.mimeType))) {
+      info.append(filename, node('p', 'relay-chat-file-size', own && !batch ? `${formatSize(size)} · Sent` : formatSize(size)));
+      const risky = !own && (riskyFileExtension.test(name.trim()) || riskyFileType.test(offer.mimeType));
+      if (risky) {
         const senderVerified = Boolean(current.peers.get(senderId)?.verified);
-        body.append(node('p', 'relay-chat-file-warning', senderVerified ? 'Archive or executable file.' : 'Archive or executable from an unverified sender.'));
+        icon.classList.add('relay-chat-file-icon-warning');
+        info.append(node('p', 'relay-chat-file-warning', senderVerified ? 'Archive or executable file.' : 'Archive or executable from an unverified sender.'));
       }
-      body.append(detail, meter, cancel);
-      row.append(body);
-      const file = { ...offer, directPeer, body, detail, meter, download, cancel, sources: new Set([senderId]) };
+      header.append(icon, info, download);
+      body.append(header, detail, meter, cancel);
+      const file = { ...offer, directPeer, batch, body, detail, meter, download, cancel, sources: new Set([senderId]) };
       current.files.set(fileId, file);
+      if (batch) {
+        batch.list.append(body);
+        batch.files.push(file);
+        batch.bytes += size;
+        if (risky) batch.flagged++;
+        if (batch.files.length === batch.count) {
+          batch.total.textContent = formatSize(batch.bytes);
+          if (batch.flagged) {
+            const label = batch.flagged === 1 ? 'warning' : 'warnings';
+            batch.total.append(node('span', 'relay-chat-attachments-warnings', ` · ${batch.flagged} ${label}`));
+          }
+        }
+      } else {
+        row.append(body);
+      }
       download.addEventListener('click', () => {
         if (active !== current) return;
         const source = current.fileSources.get(fileId);
         if (source) downloadFile(file, source);
-        else queueFile(current, file, 'download');
+        else {
+          queueFile(current, file, 'download');
+          startFilePulls(current);
+        }
       });
       cancel.addEventListener('click', () => {
         const pull = current.filePulls.get(file.source);
@@ -1391,23 +1515,28 @@
         void transfer.cancel();
       });
       paintFile(current, file);
-      const conversation = offer.conversation || (directPeer ? dm(directPeer) : `room/${channelId}`);
-      append(current, row, conversation);
-      if (!own) noteUnread(current, conversation);
+      if (!batch || batch.files.length === 1) append(current, row, conversation);
+      else if (!row.hidden && nearEnd) timeline.scrollTop = timeline.scrollHeight;
+      if (!own && (!batch || batch.files.length === 1)) noteUnread(current, conversation);
       return file;
     }
 
     function paintFile(current, file) {
-      const ready = current.fileSources.has(file.fileId) || [...file.sources].some(id => current.peers.get(id)?.fileReceive);
-      file.download.disabled = Boolean(file.intent) || !ready;
-      if (!file.intent) file.detail.textContent = file.error || (ready ? '' : 'Waiting for a device with this file.');
+      file.ready = current.fileSources.has(file.fileId) || [...file.sources].some(id => current.peers.get(id)?.fileReceive);
+      file.download.disabled = Boolean(file.intent) || !file.ready;
+      if (!file.intent) file.detail.textContent = file.error || (file.ready ? '' : 'Waiting for a device with this file.');
+      if (file.batch) paintFileBatch(current, file.batch);
     }
 
     function downloadFile(file, source) {
       source.url ??= URL.createObjectURL(source.blob);
+      downloadLink(file.name, source.url);
+    }
+
+    function downloadLink(name, url) {
       const link = node('a');
-      link.href = source.url;
-      link.download = file.name;
+      link.href = url;
+      link.download = name;
       document.body.append(link);
       link.click();
       link.remove();
@@ -1425,7 +1554,6 @@
       file.attempted = new Set();
       file.detail.textContent = 'Waiting for a file connection…';
       paintFile(current, file);
-      startFilePulls(current);
     }
 
     function startFilePulls(current) {
@@ -1491,7 +1619,7 @@
       const file = pull.file;
       try {
         const writer = await current.fileTools.receiveDestination(size, {
-          preview: current.fileTools.isImagePreview(file.mimeType, size)
+          preview: file.intent !== 'batch' && current.fileTools.isImagePreview(file.mimeType, size)
         });
         if (active !== current || current.filePulls.get(source) !== pull) {
           await writer?.abort();
@@ -1507,7 +1635,11 @@
     }
 
     function trimFileCache(current) {
-      const cached = [...current.fileSources].filter(([, source]) => !source.own);
+      const cached = [...current.fileSources].filter(([id, source]) => {
+        const batch = current.files.get(id).batch;
+        // The archive Blob can reference files in browser storage.
+        return !source.own && !batch?.downloading && !batch?.archive;
+      });
       if (cached.length <= 8) return;
       const uploading = new Set(Array.from(current.fileUploads.values(), upload => upload.fileId));
       for (const [fileId, source] of cached.slice(0, cached.length - 8)) {
@@ -1548,7 +1680,7 @@
         return;
       }
       const file = releaseFilePull(current, peer);
-      const auto = file.intent === 'auto';
+      const save = file.intent === 'download';
       file.intent = undefined;
       file.error = '';
       const source = { blob, writer };
@@ -1562,7 +1694,7 @@
         image.addEventListener('error', () => image.remove(), { once: true });
         file.body.append(image);
       }
-      if (!auto) downloadFile(file, source);
+      if (save) downloadFile(file, source);
       paintFile(current, file);
       if (!file.directPeer) broadcast(current, { type: 'file-available', fileId: file.fileId, available: true });
       trimFileCache(current);
@@ -1583,12 +1715,17 @@
         return;
       }
       const blob = source.own ? source.blob : new File([source.blob], file.name, { type: file.mimeType });
-      const name = `${file.name} → ${current.peers.get(peer)?.name || 'Guest'}`;
       const row = node('li');
+      const filename = node('strong', 'relay-chat-upload-name', file.name);
+      filename.title = file.name;
+      const recipient = node('span', '', `To ${current.peers.get(peer)?.name || 'Guest'}`);
       const detail = node('span', '', 'Starting upload…');
-      row.append(node('strong', '', name), detail);
+      const meter = node('progress');
+      meter.value = 0;
+      meter.setAttribute('aria-label', `Upload progress for ${file.name}`);
+      row.append(filename, recipient, meter, detail);
       get('upload-rates').append(row);
-      current.fileUploads.set(peer, { fileId, row, detail, sampleTime: performance.now(), sampleBytes: 0 });
+      current.fileUploads.set(peer, { fileId, row, detail, meter, sampleTime: performance.now(), sampleBytes: 0 });
       void transfer.offer(blob, { id: fileId, expireOffer: true });
     }
 
@@ -1615,8 +1752,16 @@
             name: packet.name, size: packet.size, mimeType: packet.mimeType.toLowerCase(), senderId: peer
           };
         }
+        if (typeof packet.batchId === 'string' && fileIdPattern.test(packet.batchId) &&
+            Number.isSafeInteger(packet.batchSize) && packet.batchSize > 1) {
+          offer.batchId = packet.batchId;
+          offer.batchSize = packet.batchSize;
+        }
         const file = fileCard(current, offer);
-        if (get('auto-images').checked && current.fileTools.isImagePreview(file.mimeType, file.size)) queueFile(current, file, 'auto');
+        if (get('auto-images').checked && current.fileTools.isImagePreview(file.mimeType, file.size)) {
+          queueFile(current, file, 'auto');
+          startFilePulls(current);
+        }
         return;
       }
       const file = current.files.get(packet.fileId);
@@ -1931,8 +2076,8 @@
             upload.rate = (bytes - upload.sampleBytes) / Math.max(elapsed, 1) * 1000;
             upload.sampleTime = now;
             upload.sampleBytes = bytes;
-            const chunkBytes = current.transport?.transfer(id, 'send')?.chunkBytes;
-            upload.detail.textContent = `${formatSize(upload.rate)}/s · ${sizeFormat.format(bytes / total * 100)}%${chunkBytes ? ` · ${formatSize(chunkBytes)} chunks` : ''}`;
+            upload.meter.value = bytes / total;
+            upload.detail.textContent = `${sizeFormat.format(bytes / total * 100)}% · ${formatSize(upload.rate)}/s`;
             return;
           }
           const file = current.filePulls.get(id)?.file;
@@ -1957,11 +2102,6 @@
       };
     }
 
-    function placeSettings(current) {
-      if (current?.direct) get('settings-slot').append(get('settings-section'));
-      else get('settings-home').append(get('settings-section'));
-    }
-
     function leave(resumePairing = true) {
       const current = active;
       if (!current) return;
@@ -1973,6 +2113,9 @@
       for (const { timer } of current.filePulls.values()) clearTimeout(timer);
       current.filePulls.clear();
       void current.transport?.close();
+      for (const batch of current.fileBatches.values()) {
+        if (batch.archive) URL.revokeObjectURL(batch.archive.url);
+      }
       for (const source of current.fileSources.values()) discardSource(source);
       current.fileSources.clear();
       timeline.replaceChildren(empty);
@@ -1987,7 +2130,6 @@
       roomView.dataset.roomMode = 'room';
       get('direct-peer').hidden = true;
       get('direct-controls').hidden = true;
-      placeSettings(null);
       get('open-invite').textContent = 'Invite people';
       get('leave').textContent = 'Leave room';
       get('confirm-leave').textContent = 'Leave room';
@@ -1997,7 +2139,6 @@
       setMobileView('chats');
       report('');
       clearToasts();
-      clearTimeout(copyTimer);
       clearTimeout(verifyCopyTimer);
       get('invite').textContent = 'Copy invite';
       get('verify-copy').textContent = 'Copy code';
@@ -2060,6 +2201,7 @@
         seenHistoryIds: new Set(),
         historyDividers: new Set(),
         files: new Map(),
+        fileBatches: new Map(),
         fileSources: new Map(),
         filePulls: new Map(),
         fileUploads: new Map(),
@@ -2072,7 +2214,8 @@
       roomView.dataset.roomMode = mode;
       get('direct-peer').hidden = !current.direct;
       get('direct-controls').hidden = !current.direct;
-      placeSettings(current);
+      placeSettings();
+      get('settings-leave').textContent = current.direct ? 'Leave chat' : 'Leave room';
       showRoomSecurity(password);
       get('name').value = current.name;
       get('history').checked = false;
@@ -2181,13 +2324,23 @@
       if (narrow.matches) get('channel-panel').append(get('channel-section'));
       else get('channel-home').after(get('channel-section'));
     }
+    function placeSettings() {
+      const section = get('settings-section');
+      const mobileRoom = narrow.matches && !active?.direct;
+      const parent = get(mobileRoom ? 'drawer-scroll' : 'settings-panel');
+      if (section.parentElement === parent) return;
+      if (mobileRoom) parent.append(section);
+      else parent.prepend(section);
+    }
     placeChannelList();
-    placeSettings(null);
     narrow.addEventListener('change', () => {
-      if (activeModal === 'channels') closeModal(false);
+      const showSettingsPage = activeModal === 'settings' && narrow.matches && active && !active.direct;
+      if (activeModal === 'channels' || showSettingsPage) closeModal(false);
       placeChannelList();
       if (!active) return;
-      setMobileView(active.voiceView ? 'call' : 'chats');
+      placeSettings();
+      setMobileView(showSettingsPage ? 'settings' : active.voiceView ? 'call' : 'chats');
+      if (showSettingsPage) root.querySelector('[data-chat-tab="settings"]').focus({ preventScroll: true });
       drawVoice(active);
     }, options);
     const syncViewport = () => {
@@ -2717,9 +2870,8 @@
     function openInvite(trigger) {
       const current = active;
       if (!current) return;
-      if (!openModal('invite', trigger, current.direct ? 'Invite to chat' : 'Room invite')) return;
-      clearTimeout(copyTimer);
-      get('invite').textContent = 'Copy invite';
+      const returnFocus = activeModal === 'settings' ? modalTrigger : trigger;
+      if (!openModal('invite', returnFocus, current.direct ? 'Invite to chat' : 'Room invite')) return;
       get('invite-text').value = current.invite;
       const qr = get('invite-qr');
       qr.hidden = true;
@@ -2738,14 +2890,14 @@
     get('invite').addEventListener('click', async () => {
       const current = active;
       if (!current) return;
+      const inviteTrigger = modalTrigger;
       try {
         await navigator.clipboard.writeText(current.invite);
-        if (active !== current || activeModal !== 'invite') return;
-        clearTimeout(copyTimer);
-        get('invite').textContent = 'Copied!';
-        copyTimer = setTimeout(() => { get('invite').textContent = 'Copy invite'; }, 2000);
+        if (active !== current || activeModal !== 'invite' || modalTrigger !== inviteTrigger) return;
+        closeModal();
+        pushToast('Invite copied.', { id: 'invite-copied', tone: 'success' });
       } catch {
-        if (active !== current || activeModal !== 'invite') return;
+        if (active !== current || activeModal !== 'invite' || modalTrigger !== inviteTrigger) return;
         const field = get('invite-text');
         field.focus();
         field.select();
@@ -2767,9 +2919,11 @@
     get('settings-leave').addEventListener('click', handleLeave, options);
     get('settings-invite').addEventListener('click', event => openInvite(event.currentTarget), options);
     get('settings-scan').addEventListener('click', event => void openScanner(event.currentTarget), options);
-    get('direct-settings').addEventListener('click', event => {
-      if (active) openModal('settings', event.currentTarget, 'Chat settings');
-    }, options);
+    for (const control of ['room-settings', 'direct-settings']) {
+      get(control).addEventListener('click', event => {
+        if (active) openModal('settings', event.currentTarget, active.direct ? 'Chat settings' : 'Room settings');
+      }, options);
+    }
     get('direct-verify').addEventListener('click', event => {
       if (active?.directPeer) openVerify(active, active.directPeer, event.currentTarget);
     }, options);
@@ -2821,26 +2975,34 @@
 
     get('attach').addEventListener('click', () => get('file').click(), options);
     get('file').addEventListener('change', event => {
-      const [file] = event.target.files;
+      const files = Array.from(event.target.files);
       event.target.value = '';
       const current = active;
       const target = current && selectedPeer(current);
-      if (!file || !current?.transport || !current.peers.size || (current.direct && !target) || (target && !current.peers.has(target))) return;
-      const fileId = crypto.randomUUID().replaceAll('-', '');
+      if (!files.length || !current?.transport || !current.peers.size ||
+          (current.direct && !target) || (target && !current.peers.has(target))) return;
       const conversation = current.conversation;
-      const offer = {
-        type: 'file-offer',
-        fileId,
-        ...(target ? { to: target } : { channelId: conversation.slice(5) }),
-        name: file.name.slice(0, 255),
-        size: file.size,
-        mimeType: file.type.slice(0, 127),
-        senderId: current.transport.id
-      };
+      const batch = files.length > 1 ? {
+        batchId: crypto.randomUUID().replaceAll('-', ''),
+        batchSize: files.length
+      } : {};
       if (target && !current.direct) current.directChats.add(target);
-      current.fileSources.set(fileId, { blob: file, own: true, ...(target && { peerId: target }) });
-      fileCard(current, { ...offer, conversation });
-      broadcast(current, offer, target);
+      for (const file of files) {
+        const fileId = crypto.randomUUID().replaceAll('-', '');
+        const offer = {
+          type: 'file-offer',
+          fileId,
+          ...batch,
+          ...(target ? { to: target } : { channelId: conversation.slice(5) }),
+          name: file.name.slice(0, 255),
+          size: file.size,
+          mimeType: file.type.slice(0, 127),
+          senderId: current.transport.id
+        };
+        current.fileSources.set(fileId, { blob: file, own: true, ...(target && { peerId: target }) });
+        fileCard(current, { ...offer, conversation });
+        broadcast(current, offer, target);
+      }
     }, options);
 
     async function joinVoice(current, selected) {
