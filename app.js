@@ -131,6 +131,7 @@
                     <p data-chat-security-detail></p>
                     <p>WebRTC encrypts chat, files, and calls in transit and checks for tampering. Compare each person’s unique code in People to verify who is on the other end.</p>
                     <p>Messages stay in this tab. Public Nostr relays help peers connect. Chat, files, and audio go directly between devices, and peers can see each other’s IP addresses.</p>
+                    <button type="button" class="relay-chat-button" data-chat-security-password hidden>Add a password</button>
                   </div>
                 </details>
               </div>
@@ -146,6 +147,11 @@
               <button type="button" class="relay-chat-button relay-chat-desktop-only" data-chat-leave>Leave room</button>
             </div>
           </header>
+          <div class="relay-chat-upgrade-notice" data-chat-upgrade-notice hidden>
+            <p data-chat-upgrade-description role="status"></p>
+            <button type="button" class="relay-chat-button relay-chat-primary" data-chat-upgrade-join>Join protected session</button>
+            <button type="button" class="relay-chat-button" data-chat-upgrade-dismiss>Dismiss</button>
+          </div>
           <div class="relay-chat-voice-strip" data-chat-voice-strip hidden>
             <button type="button" class="relay-chat-voice-jump" data-chat-voice-current>
               <span class="relay-chat-voice-meter" aria-hidden="true"><span class="relay-chat-voice-level" data-chat-voice-level></span></span>
@@ -275,6 +281,7 @@
               <li data-security-option="strong">${shieldIcon}<div><strong>Secure password</strong><p>A strong shared password protects connection setup.</p></div><span class="relay-chat-security-current">Current</span></li>
             </ul>
             <p class="relay-chat-security-note">Peers can see each other’s IP addresses. Messages stay in this tab.</p>
+            <button type="button" class="relay-chat-button" data-chat-mobile-password hidden>Add a password</button>
           </div>
           <div class="relay-chat-verify-sheet" data-chat-verify-panel hidden>
             <p class="relay-chat-verify-warning" data-chat-verify-warning hidden>Connection keys changed. Compare this code again before trusting this person.</p>
@@ -319,9 +326,10 @@
             </div>
           </div>
           <form class="relay-chat-invite" data-chat-password-panel hidden>
-            <p>This creates a new password-protected chat. The current session and its messages will be cleared from this tab.</p>
+            <p>This moves the chat to a new password-protected session. Messages in your tab stay visible. Connected participants receive the password over the existing encrypted connection and can choose to join.</p>
+            <p>Active calls and file transfers end when you switch.</p>
             <label>Password <input type="password" maxlength="128" autocomplete="new-password" required></label>
-            <button type="submit" class="relay-chat-button relay-chat-primary">Create protected chat</button>
+            <button type="submit" class="relay-chat-button relay-chat-primary">Add password</button>
           </form>
           <div class="relay-chat-invite" data-chat-leave-panel hidden>
             <p>Your messages and drafts in this tab will be cleared.</p>
@@ -1106,7 +1114,8 @@
         get('empty-invite').hidden = !solo;
         get('empty-description').hidden = !solo;
       }
-      get('add-password').hidden = !solo || Boolean(current.password);
+      get('add-password').hidden = !solo || Boolean(current.password) || !current.transport;
+      get('security-password').hidden = get('mobile-password').hidden = Boolean(current.password) || !current.transport;
       drawMobileSecurity(current);
       const historyOn = get('history').checked;
       get('count').textContent = String(peopleCount);
@@ -1966,6 +1975,16 @@
         message(id, packet) {
           const peer = current.peers.get(id);
           if (current !== active || !peer || !packet) return;
+          if (packet.kind === 'password-upgrade') {
+            if (!current.password && !current.upgrading && !current.upgradeOffer && typeof packet.code === 'string' &&
+                roomPattern.test(packet.code) && packet.code !== current.code && typeof packet.password === 'string' &&
+                packet.password.trim() && packet.password.length <= 128) {
+              current.upgradeOffer = { code: packet.code, password: packet.password };
+              get('upgrade-description').textContent = `${peer.name} invited you to move to a password-protected session.`;
+              get('upgrade-notice').hidden = false;
+            }
+            return;
+          }
           if (packet.kind === 'pairing-ready' && current.awaitingPc && current.awaitingPc.nonce === packet.nonce) {
             current.awaitingPc.connected = true;
             if (current.awaitingPc.delivered) {
@@ -2113,6 +2132,9 @@
       for (const { timer } of current.filePulls.values()) clearTimeout(timer);
       current.filePulls.clear();
       void current.transport?.close();
+      current.closePreviousTransport?.();
+      get('upgrade-notice').hidden = true;
+      get('upgrade-join').disabled = false;
       for (const batch of current.fileBatches.values()) {
         if (batch.archive) URL.revokeObjectURL(batch.archive.url);
       }
@@ -2165,19 +2187,13 @@
         return;
       }
       const mode = parsed.direct ? 'direct' : 'room';
-      const url = new URL(inviteUrl);
-      url.hash = new URLSearchParams({
-        room: parsed.code,
-        ...(parsed.direct && { mode: 'direct' }),
-        ...(password && { protected: '1' })
-      });
       const current = {
         code: parsed.code,
         direct: Boolean(parsed.direct),
         directPeer: '',
         directName: '',
         name: nickname() || `Guest-${crypto.randomUUID().slice(0, 4)}`,
-        invite: url.href,
+        invite: roomInvite(parsed.code, parsed.direct, password),
         password,
         pairingReceipt,
         peers: new Map(),
@@ -2240,19 +2256,49 @@
       return current.ready;
     }
 
+    function roomInvite(code, direct, password) {
+      const url = new URL(inviteUrl);
+      url.hash = new URLSearchParams({
+        room: code,
+        ...(direct && { mode: 'direct' }),
+        ...(password && { protected: '1' })
+      });
+      return url.href;
+    }
+
+    async function prepareTransport(current, code, password) {
+      const { connectChat } = await import(roomUrl);
+      let pending = [];
+      let transport;
+      const guardedCallbacks = Object.fromEntries(Object.entries(callbacks(current)).map(([event, handler]) => [
+        event,
+        (...args) => {
+          if (active === current && pending) pending.push(() => handler(...args));
+          else if (active === current && current.transport === transport) handler(...args);
+          else if (event === 'fileDone' && args[3]?.writer) discardSource(args[3]);
+        }
+      ]));
+      transport = await connectChat({ code, password, direct: current.direct, callbacks: guardedCallbacks });
+      return {
+        transport,
+        activate() {
+          current.transport = transport;
+          const events = pending;
+          pending = null;
+          for (const event of events) event();
+          startFilePulls(current);
+          drawPeople(current);
+        }
+      };
+    }
+
     async function connectRoom(current) {
       try {
-        const [{ connectChat }, fileTools] = await Promise.all([import(roomUrl), import(filesUrl)]);
+        current.fileTools = await import(filesUrl);
         if (active !== current) return;
-        current.fileTools = fileTools;
-        const transport = await connectChat({
-          code: current.code, password: current.password, direct: current.direct, callbacks: callbacks(current)
-        });
-        if (active !== current) { await transport.close(); return; }
-        current.transport = transport;
-        startFilePulls(current);
-        for (const id of current.peers.keys()) greet(current, id);
-        drawPeople(current);
+        const connection = await prepareTransport(current, current.code, current.password);
+        if (active !== current) { await connection.transport.close(); return; }
+        connection.activate();
         clearTimeout(connectToastTimer);
         connectToastTimer = undefined;
         dismissToast('status');
@@ -2265,6 +2311,72 @@
         leave();
         report(message);
         inviteField.focus();
+      }
+    }
+
+    async function upgradePassword(current, { code, password }, propose) {
+      if (!current.transport || current.password || current.upgrading) return;
+      current.upgrading = true;
+      get('upgrade-join').disabled = true;
+      pushToast('Opening a password-protected session…', { id: 'password-upgrade', tone: 'loading' });
+      let connection;
+      try {
+        connection = await prepareTransport(current, code, password);
+      } catch {
+        if (active === current) {
+          current.upgrading = false;
+          get('upgrade-join').disabled = false;
+          pushToast('Could not open the protected session. Try again.', { id: 'password-upgrade', tone: 'error' });
+        }
+        return;
+      }
+      if (active !== current) { await connection.transport.close(); return; }
+      const previous = current.transport;
+      const invitations = propose ? await Promise.allSettled([...current.peers.keys()].map(async id =>
+        previous.send({ kind: 'password-upgrade', code, password }, id)
+      )) : [];
+      if (active !== current) { await connection.transport.close(); return; }
+
+      stopVoice(current, false);
+      for (const id of current.filePulls.keys()) releaseFilePull(current, id);
+      for (const file of current.files.values()) {
+        if (file.intent) {
+          file.intent = undefined;
+          file.error = 'Transfer ended when the session changed.';
+        }
+      }
+      get('upload-rates').replaceChildren();
+      current.fileRequests.clear();
+      current.fileUploads.clear();
+      current.peers.clear();
+      current.directPeer = '';
+      current.voiceView = '';
+      current.pairingReceipt = undefined;
+      current.code = code;
+      current.password = password;
+      current.invite = roomInvite(code, current.direct, password);
+      current.upgradeOffer = undefined;
+      current.upgrading = false;
+      get('invite-text').value = current.invite;
+      get('upgrade-notice').hidden = true;
+      get('upgrade-join').disabled = false;
+      closeModal(false);
+      showRoomSecurity(password);
+      connection.activate();
+      selectConversation(current, current.conversation);
+      for (const file of current.files.values()) paintFile(current, file);
+
+      // Give invitation packets already queued on the old connection time to arrive.
+      const timer = setTimeout(() => current.closePreviousTransport(), propose ? 5000 : 0);
+      current.closePreviousTransport = () => {
+        clearTimeout(timer);
+        current.closePreviousTransport = undefined;
+        void previous.close();
+      };
+      if (invitations.some(result => result.status === 'rejected')) {
+        pushToast('Password added. Some participants may need a new invite.', { id: 'password-upgrade', tone: 'warning' });
+      } else {
+        pushToast('Password added. Use the new invite to bring others in.', { id: 'password-upgrade', tone: 'success' });
       }
     }
 
@@ -2812,24 +2924,32 @@
 
     get('lobby-scan').addEventListener('click', event => void openScanner(event.currentTarget), options);
     get('scan').addEventListener('click', () => void openScanner(get('mobile-invite')), options);
-    get('add-password').addEventListener('click', event => {
-      event.preventDefault();
-      if (!active || active.peers.size || active.password) return;
-      openModal('password', event.currentTarget, 'Add a password');
-      get('password-panel').querySelector('input').focus();
-    }, options);
+    for (const control of ['add-password', 'security-password', 'mobile-password']) {
+      get(control).addEventListener('click', event => {
+        event.preventDefault();
+        if (!active?.transport || active.password || active.upgrading) return;
+        const trigger = activeModal === 'security' ? modalTrigger
+          : control === 'security-password' ? get('security').querySelector('summary') : event.currentTarget;
+        get('security').open = false;
+        openModal('password', trigger, 'Add a password');
+        get('password-panel').querySelector('input').focus();
+      }, options);
+    }
     get('password-panel').addEventListener('submit', event => {
       event.preventDefault();
-      if (!active || active.peers.size) {
-        closeModal();
-        return;
-      }
+      if (!active?.transport || active.upgrading || active.password) return;
       const password = event.currentTarget.querySelector('input').value;
       if (!password.trim()) return;
-      const isDirect = Boolean(active.direct);
-      leave(false);
-      passwordField.value = password;
-      void openRoom(true, undefined, isDirect);
+      closeModal();
+      void upgradePassword(active, { code: crypto.randomUUID().replaceAll('-', ''), password }, true);
+    }, options);
+    get('upgrade-join').addEventListener('click', () => {
+      if (active?.upgradeOffer) void upgradePassword(active, active.upgradeOffer, false);
+    }, options);
+    get('upgrade-dismiss').addEventListener('click', () => {
+      if (!active || active.upgrading) return;
+      active.upgradeOffer = undefined;
+      get('upgrade-notice').hidden = true;
     }, options);
     const sheetHandle = get('sheet-handle');
     let swipeStart;
