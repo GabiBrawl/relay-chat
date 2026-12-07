@@ -291,7 +291,7 @@
             <ul class="relay-chat-security-options" aria-label="Connection protection">
               <li data-security-option="open">${shieldIcon}<div><strong>Link only</strong><p>Anyone with the invite link can join.</p></div><span class="relay-chat-security-current">Current</span></li>
               <li data-security-option="weak">${shieldIcon}<div><strong>Weak password</strong><p>Short or repetitive passwords are easier to guess.</p></div><span class="relay-chat-security-current">Current</span></li>
-              <li data-security-option="strong">${shieldIcon}<div><strong>Secure password</strong><p>A strong shared password protects connection setup.</p></div><span class="relay-chat-security-current">Current</span></li>
+              <li data-security-option="strong">${shieldIcon}<div><strong>Secure password</strong><p>A strong shared password protects the extra encryption layer.</p></div><span class="relay-chat-security-current">Current</span></li>
             </ul>
             <p class="relay-chat-security-note">Peers can see each other’s IP addresses. Messages stay in this tab.</p>
             <button type="button" class="relay-chat-button" data-chat-mobile-password hidden>Add a password</button>
@@ -339,10 +339,10 @@
             </div>
           </div>
           <form class="relay-chat-invite" data-chat-password-panel hidden>
-            <p>This moves the chat to a new password-protected session. Messages in your tab stay visible. Connected participants receive the password over the existing encrypted connection and can choose to join.</p>
+            <p data-chat-password-instructions></p>
             <p>Active calls and file transfers end when you switch.</p>
             <label>Password <input type="password" maxlength="128" autocomplete="new-password" required></label>
-            <button type="submit" class="relay-chat-button relay-chat-primary">Add password</button>
+            <button type="submit" class="relay-chat-button relay-chat-primary" data-chat-password-submit>Add password</button>
           </form>
           <div class="relay-chat-invite" data-chat-leave-panel hidden>
             <p>Your messages and drafts in this tab will be cleared.</p>
@@ -1213,10 +1213,10 @@
       root.dataset.securityLevel = mode;
       get('security-label').textContent = label;
       get('security-detail').textContent = mode === 'open'
-        ? 'Anyone with the invite link can join. Set a room password for extra protection during connection setup.'
+        ? 'Anyone with the invite link can join. Add a password to encrypt chat, files, and supported calls with separate keys.'
         : mode === 'weak'
-          ? 'Your password protects the connection setup, but short or repetitive passwords are easier to guess.'
-          : 'Your password protects the connection setup. Length helps, and a unique password is harder to guess.';
+        ? 'This room uses a separate layer of encryption. Short or repetitive passwords are easier to guess.'
+        : 'This room uses a separate layer of encryption for chat, files, and supported calls.';
     }
 
     function append(current, row, conversation, beforeLive = false) {
@@ -2100,9 +2100,8 @@
           if (current !== active || !peer || !packet) return;
           if (packet.kind === 'password-upgrade') {
             if (!current.password && !current.upgrading && !current.upgradeOffer && typeof packet.code === 'string' &&
-                roomPattern.test(packet.code) && packet.code !== current.code && typeof packet.password === 'string' &&
-                packet.password.trim() && packet.password.length <= 128) {
-              current.upgradeOffer = { code: packet.code, password: packet.password };
+                roomPattern.test(packet.code) && packet.code !== current.code) {
+              current.upgradeOffer = { code: packet.code };
               get('upgrade-description').textContent = `${peer.name} invited you to move to a password-protected session.`;
               get('upgrade-notice').hidden = false;
             }
@@ -2262,6 +2261,7 @@
           const messages = {
             'room-full': current.direct ? 'This 1-to-1 chat already has 2 people.' : 'This room is full (8 people).',
             'decrypt-failed': 'A peer could not connect. Check that you entered the same password.',
+            'password-auth-failed': 'Could not verify a peer’s room password. Make sure both people entered the same password.',
             'relay-failed': 'Public signaling relays are unavailable. Try again in a moment.',
             'peer-connect-failed': 'A direct connection could not be made. Try a different network.'
           };
@@ -2419,9 +2419,12 @@
       const { connectChat } = await import(roomUrl);
       let pending = [];
       let transport;
+      let confirmPeer;
+      const peerJoined = new Promise(resolve => { confirmPeer = resolve; });
       const guardedCallbacks = Object.fromEntries(Object.entries(callbacks(current)).map(([event, handler]) => [
         event,
         (...args) => {
+          if (event === 'join') confirmPeer(true);
           if (active === current && pending) pending.push(() => handler(...args));
           else if (active === current && current.transport === transport) handler(...args);
           else if (event === 'fileDone' && args[3]?.writer) discardSource(args[3]);
@@ -2430,6 +2433,16 @@
       transport = await connectChat({ code, password, direct: current.direct, callbacks: guardedCallbacks });
       return {
         transport,
+        async waitForPeer() {
+          let timer;
+          try {
+            return await Promise.race([peerJoined, new Promise(resolve => {
+              timer = setTimeout(() => resolve(false), 15000);
+            })]);
+          } finally {
+            clearTimeout(timer);
+          }
+        },
         activate() {
           current.transport = transport;
           const events = pending;
@@ -2471,18 +2484,24 @@
       let connection;
       try {
         connection = await prepareTransport(current, code, password);
+        if (!propose && active === current && !await connection.waitForPeer()) {
+          throw new Error('No peer confirmed the password.');
+        }
       } catch {
+        void connection?.transport.close();
         if (active === current) {
           current.upgrading = false;
           get('upgrade-join').disabled = false;
-          pushToast('Could not open the protected session. Try again.', { id: 'password-upgrade', tone: 'error' });
+          pushToast(propose ? 'Could not open the protected session. Try again.'
+            : 'Could not join the protected session. Check the password and try again.',
+          { id: 'password-upgrade', tone: 'error' });
         }
         return;
       }
       if (active !== current) { await connection.transport.close(); return; }
       const previous = current.transport;
       const invitations = propose ? await Promise.allSettled([...current.peers.keys()].map(async id =>
-        previous.send({ kind: 'password-upgrade', code, password }, id)
+        previous.send({ kind: 'password-upgrade', code }, id)
       )) : [];
       if (active !== current) { await connection.transport.close(); return; }
 
@@ -3074,6 +3093,17 @@
 
     get('lobby-scan').addEventListener('click', event => void openScanner(event.currentTarget), options);
     get('scan').addEventListener('click', () => void openScanner(get('mobile-invite')), options);
+    function openPassword(trigger, join = false) {
+      if (!openModal('password', trigger, join ? 'Join protected session' : 'Add a password')) return;
+      const panel = get('password-panel');
+      panel.dataset.mode = join ? 'join' : 'create';
+      get('password-instructions').textContent = join
+        ? 'Enter the room password you received through a trusted channel. Messages in this tab stay visible.'
+        : 'Move this chat to a new encrypted session. Messages in this tab stay visible. Share the password with participants through a separate trusted channel.';
+      get('password-submit').textContent = join ? 'Join protected session' : 'Add password';
+      panel.querySelector('input').focus();
+    }
+
     for (const control of ['add-password', 'security-password', 'mobile-password']) {
       get(control).addEventListener('click', event => {
         event.preventDefault();
@@ -3081,8 +3111,7 @@
         const trigger = activeModal === 'security' ? modalTrigger
           : control === 'security-password' ? get('security').querySelector('summary') : event.currentTarget;
         get('security').open = false;
-        openModal('password', trigger, 'Add a password');
-        get('password-panel').querySelector('input').focus();
+        openPassword(trigger);
       }, options);
     }
     get('password-panel').addEventListener('submit', event => {
@@ -3090,11 +3119,14 @@
       if (!active?.transport || active.upgrading || active.password) return;
       const password = event.currentTarget.querySelector('input').value;
       if (!password.trim()) return;
+      const propose = event.currentTarget.dataset.mode !== 'join';
+      const code = propose ? crypto.randomUUID().replaceAll('-', '') : active.upgradeOffer?.code;
+      if (!code) return;
       closeModal();
-      void upgradePassword(active, { code: crypto.randomUUID().replaceAll('-', ''), password }, true);
+      void upgradePassword(active, { code, password }, propose);
     }, options);
-    get('upgrade-join').addEventListener('click', () => {
-      if (active?.upgradeOffer) void upgradePassword(active, active.upgradeOffer, false);
+    get('upgrade-join').addEventListener('click', event => {
+      if (active?.upgradeOffer) openPassword(event.currentTarget, true);
     }, options);
     get('upgrade-dismiss').addEventListener('click', () => {
       if (!active || active.upgrading) return;
@@ -3279,6 +3311,10 @@
 
     async function joinVoice(current, selected, video = false) {
       if (!current?.transport || current.startingVoice) return;
+      if (current.transport.mediaAvailable === false) {
+        report('This browser does not support protected audio or video calls.');
+        return;
+      }
       if (current.stream && current.voice === selected) {
         stopVoice(current);
         return;

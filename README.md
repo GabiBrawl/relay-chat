@@ -4,6 +4,14 @@
 
 Public Nostr relays help peers connect. Messages, files, and voice travel directly between devices over WebRTC. Peers can see each other's IP addresses. Messages stay in the open tab, with optional history sharing for newcomers.
 
+## Password encryption prototype
+
+On this branch, create a room or direct chat with a password to use the prototype. Both participants need this build. Share the password separately from the invite, through a trusted channel. The **Add a password** flow sends connected participants the new session code and prompts them to enter the password themselves.
+
+Password rooms use CPace with explicit key confirmation and separate AES-GCM keys for chat, file transfers, and encoded audio and video. Calls require browser support for WebRTC encoded transforms. An unsupported browser can still exchange protected messages and files. Earlier builds use a different rendezvous namespace for password rooms.
+
+This prototype has not undergone independent security review. It does not conceal connection metadata such as peer IP addresses and the timing or sizes of packets. The dependency versions and licenses are listed in [CPACE-LICENSES.txt](lib/CPACE-LICENSES.txt).
+
 ## Run locally
 
 Run `python -m http.server 8000 --bind 127.0.0.1` from the repository root and open http://127.0.0.1:8000/. Use HTTPS or localhost for browser media and secure-context APIs.
