@@ -91,8 +91,13 @@ export async function connectChat({ code, password, direct = false, callbacks })
     if (peers.has(peerId)) callbacks.message(peerId, packet);
   });
   room.onPeerStream((stream, { peerId, metadata }) => {
-    if (peers.has(peerId) && stream.getAudioTracks().length && !stream.getVideoTracks().length) {
+    if (!peers.has(peerId)) return;
+    const audio = stream.getAudioTracks().length;
+    const video = stream.getVideoTracks().length;
+    if (audio && !video) {
       callbacks.audio(peerId, stream, metadata?.call);
+    } else if (direct && video === 1 && !audio) {
+      callbacks.video(peerId, stream, metadata?.call, metadata?.camera);
     }
   });
   room.onPeerJoin(({ peerId }) => {
@@ -167,6 +172,8 @@ export async function connectChat({ code, password, direct = false, callbacks })
     send: (packet, target) => action.send(packet, target ? { target } : {}),
     addAudio: (stream, target, call) => room.addStream(stream, { target, metadata: { call } }),
     removeAudio: (stream, target) => room.removeStream(stream, { target }),
+    addCamera: (stream, target, call, camera) => room.addStream(stream, { target, metadata: { call, camera } }),
+    removeCamera: (stream, target) => room.removeStream(stream, { target }),
     transfer(id, direction) {
       const file = peers.get(id)?.files.get(direction);
       return file?.channel.readyState === 'open' ? file.transfer : undefined;

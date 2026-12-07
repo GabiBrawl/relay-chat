@@ -2377,6 +2377,49 @@ body:has(.relay-chat-scanner[open]) {
   border-color: color-mix(in srgb, var(--chat-voice) 45%, var(--chat-stroke));
 }
 
+.relay-chat-video-stage {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  align-items: start;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--chat-stroke);
+  background: var(--chat-panel);
+}
+
+.relay-chat-video-stage figure {
+  display: grid;
+  border: 1px solid var(--chat-stroke);
+  min-width: 0;
+  margin: 0;
+  background: var(--chat-surface);
+}
+
+.relay-chat-video-stage video {
+  display: block;
+  width: 100%;
+  height: clamp(72px, 23dvh, 240px);
+  object-fit: contain;
+  background: var(--chat-surface);
+}
+
+.relay-chat-video-stage [data-chat-local-video] { transform: scaleX(-1); }
+
+.relay-chat-video-stage figcaption {
+  padding: 4px 8px;
+  color: var(--chat-muted);
+  font: .75rem/1.35 ui-monospace, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.relay-chat [data-chat-strip-camera][aria-pressed="true"] {
+  color: var(--chat-surface);
+  background: var(--chat-ink);
+}
+
 .relay-chat[data-room-mode="direct"] .relay-chat-voice-jump {
   cursor: default;
 }

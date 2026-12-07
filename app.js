@@ -39,6 +39,7 @@
   const backIcon = tabIcon('m15 6-6 6 6 6');
   const closeIcon = tabIcon('m6 6 12 12M18 6 6 18');
   const sendIcon = tabIcon('M12 19V5m-6 6 6-6 6 6');
+  const cameraIcon = tabIcon('M3 6h12v12H3zM15 10l6-3v10l-6-3');
   const phoneIcon = tabIcon('M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 2 .7 2.8a2 2 0 0 1-.4 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7A2 2 0 0 1 22 16.9z');
   const volumeIcon = tabIcon('M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14');
   const volumeMutedIcon = tabIcon('M11 5 6 9H2v6h4l5 4zM22 9l-6 6M16 9l6 6');
@@ -138,6 +139,7 @@
             </div>
             <div class="relay-chat-direct-controls" data-chat-direct-controls hidden>
               <button type="button" class="relay-chat-button relay-chat-direct-call" data-chat-direct-call disabled>${phoneIcon}<span data-chat-direct-call-label>Call</span></button>
+              <button type="button" class="relay-chat-button relay-chat-icon-button relay-chat-direct-call" data-chat-direct-video aria-label="Start video call" title="Start video call" disabled>${cameraIcon}</button>
               <button type="button" class="relay-chat-button relay-chat-icon-button relay-chat-direct-settings-btn" data-chat-direct-settings aria-label="Chat settings" title="Settings" aria-haspopup="dialog">${settingsIcon}</button>
             </div>
             <button type="button" class="relay-chat-button relay-chat-icon-button relay-chat-mobile-shield" data-chat-shield aria-label="Room security: Link only" title="Link only" aria-haspopup="dialog">${shieldIcon}</button>
@@ -159,6 +161,7 @@
             </button>
             <div class="relay-chat-voice-strip-actions">
               <button type="button" class="relay-chat-button relay-chat-icon-button" data-chat-strip-mute aria-label="Mute microphone" aria-pressed="false">${micIcon}</button>
+              <button type="button" class="relay-chat-button relay-chat-icon-button" data-chat-strip-camera aria-label="Camera" aria-pressed="false" title="Turn camera on" hidden>${cameraIcon}</button>
               <button type="button" class="relay-chat-button relay-chat-icon-button" data-chat-strip-deafen aria-label="Deafen audio" aria-pressed="false" hidden>${volumeIcon}</button>
               <button type="button" class="relay-chat-button" data-chat-strip-play hidden>Enable audio</button>
               <button type="button" class="relay-chat-button relay-chat-danger" data-chat-strip-leave>Leave</button>
@@ -167,6 +170,16 @@
           <div class="relay-chat-layout">
             <div class="relay-chat-conversation" data-chat-text-view>
               <div class="relay-chat-conversation-header"><h3 data-chat-conversation></h3></div>
+              <div class="relay-chat-video-stage" data-chat-video-stage hidden>
+                <figure data-chat-remote-video-frame hidden>
+                  <video data-chat-remote-video autoplay muted playsinline></video>
+                  <figcaption data-chat-remote-video-name></figcaption>
+                </figure>
+                <figure data-chat-local-video-frame hidden>
+                  <video data-chat-local-video autoplay muted playsinline></video>
+                  <figcaption>You</figcaption>
+                </figure>
+              </div>
               <div class="relay-chat-timeline" data-chat-timeline role="log" aria-label="Room messages" tabindex="0">
                 <div class="relay-chat-empty" data-chat-empty>
                   <div class="relay-chat-empty-content">
@@ -777,6 +790,7 @@
         name: current.name,
         call: current.call,
         voice: current.voice,
+        ...(current.camera && { camera: current.camera.id }),
         muted: current.muted,
         speaking: current.speaking,
         topics: [...current.topics]
@@ -957,6 +971,7 @@
       stripMute.innerHTML = current.muted ? micMutedIcon : micIcon;
       stripMute.setAttribute('aria-label', current.muted ? 'Unmute microphone' : 'Mute microphone');
       stripMute.setAttribute('aria-pressed', String(Boolean(current.muted)));
+      drawDirectVideo(current);
       const levelBar = get('voice-level');
       if (levelBar) {
         const pct = current.muted ? 0 : Math.max(18, Math.min(100, Math.round((current.audioLevel || 0) * 100)));
@@ -1031,6 +1046,13 @@
       callBtn.dataset.incoming = String(incoming);
       callBtn.classList.toggle('relay-chat-primary', Boolean(peer && !current.call));
       get('direct-call-label').textContent = incoming ? 'Join call' : 'Call';
+      const videoBtn = get('direct-video');
+      const videoLabel = incoming ? 'Join with video' : 'Start video call';
+      videoBtn.hidden = callBtn.hidden;
+      videoBtn.disabled = callBtn.disabled;
+      videoBtn.dataset.incoming = String(incoming && Boolean(peer.camera));
+      videoBtn.setAttribute('aria-label', videoLabel);
+      videoBtn.title = videoLabel;
       get('open-invite').textContent = 'Invite';
       get('leave').textContent = 'Leave chat';
       get('confirm-leave').textContent = 'Leave chat';
@@ -1816,6 +1838,7 @@
         current.transport.removeAudio(stream, id);
         peer.sentTo = null;
       }
+      if (current.direct && id === current.directPeer) syncCamera(current, id, peer);
       if (!call || !remoteCall || peer.streamCall !== remoteCall) {
         clearAudio(peer);
         return;
@@ -1836,7 +1859,105 @@
       }
     }
 
+    function drawDirectVideo(current) {
+      const peer = current.peers.get(current.directPeer);
+      const activeCall = current.direct && Boolean(current.call);
+      const local = activeCall ? current.camera?.stream : null;
+      const remote = activeCall && peer?.call && peer.camera
+        ? [peer.video, peer.pendingVideo].find(video => video?.call === peer.call && video.camera === peer.camera &&
+            video.stream.getVideoTracks().some(track => track.readyState === 'live'))?.stream
+        : null;
+      for (const [side, stream] of [['local', local], ['remote', remote]]) {
+        const video = get(`${side}-video`);
+        if (video.srcObject !== (stream || null)) video.srcObject = stream || null;
+        get(`${side}-video-frame`).hidden = !stream;
+      }
+      get('video-stage').hidden = !local && !remote;
+      if (remote) get('remote-video-name').textContent = peer.name;
+      const toggle = get('strip-camera');
+      toggle.hidden = !activeCall;
+      toggle.disabled = Boolean(current.cameraRequest);
+      toggle.setAttribute('aria-pressed', String(Boolean(local)));
+      toggle.title = local ? 'Turn camera off' : 'Turn camera on';
+    }
+
+    function syncCamera(current, id, peer) {
+      const target = current.call && peer.call ? current.camera : undefined;
+      if (target === peer.cameraTarget) return;
+      peer.cameraTarget = target;
+      const transport = current.transport;
+      const call = current.call;
+      // Remove the previous stream before adding its replacement, even during renegotiation.
+      peer.cameraSync = (peer.cameraSync || Promise.resolve()).then(async () => {
+        if (target !== peer.cameraTarget) return;
+        if (peer.sentCamera) {
+          const previous = peer.sentCamera;
+          peer.sentCamera = undefined;
+          await transport.removeCamera(previous.stream, id);
+        }
+        if (!target || target !== peer.cameraTarget || current !== active ||
+            transport !== current.transport || call !== current.call || current.peers.get(id) !== peer) return;
+        await transport.addCamera(target.stream, id, call, target.id);
+        peer.sentCamera = target;
+      }).catch(() => {
+        if (target && target === peer.cameraTarget && current === active && call === current.call) {
+          report('Video could not connect to your peer.');
+        }
+      });
+    }
+
+    function useCamera(current, stream) {
+      current.camera = { stream, id: crypto.randomUUID() };
+      current.videoSession = true;
+      stream.getVideoTracks()[0].addEventListener('ended', () => {
+        if (active === current && current.camera?.stream === stream) turnOffCamera(current);
+      }, { once: true });
+    }
+
+    function turnOffCamera(current, announce = true) {
+      current.cameraRequest = undefined;
+      current.camera?.stream.getTracks().forEach(track => track.stop());
+      current.camera = undefined;
+      const peer = current.peers.get(current.directPeer);
+      if (peer && current.transport) syncCamera(current, current.directPeer, peer);
+      if (announce) {
+        profile(current);
+        drawDirectVideo(current);
+      }
+    }
+
+    async function toggleCamera(current) {
+      if (!current?.direct || !current.call || current.cameraRequest) return;
+      if (current.camera) {
+        turnOffCamera(current);
+        return;
+      }
+      const request = {};
+      current.cameraRequest = request;
+      drawDirectVideo(current);
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        if (active !== current || current.cameraRequest !== request) {
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
+        useCamera(current, stream);
+        const peer = current.peers.get(current.directPeer);
+        profile(current);
+        if (peer) syncCamera(current, current.directPeer, peer);
+      } catch {
+        if (active === current && current.cameraRequest === request) report('Could not access your camera. Check browser permissions.');
+      } finally {
+        if (active === current && current.cameraRequest === request) {
+          current.cameraRequest = undefined;
+          drawDirectVideo(current);
+        }
+      }
+    }
+
     function stopVoice(current, announce = true) {
+      turnOffCamera(current, false);
+      current.videoSession = false;
       const stream = current.stream;
       current.stream = null;
       current.call = null;
@@ -1856,6 +1977,7 @@
         clearAudio(peer);
       }
       stream?.getTracks().forEach(track => track.stop());
+      drawDirectVideo(current);
       get('mute').hidden = get('deafen').hidden = get('play').hidden = get('strip-play').hidden = true;
       if (announce && current.transport) {
         profile(current);
@@ -1948,6 +2070,7 @@
             const lastName = current.names.get(id) || peer?.name;
             if (lastName) current.directName = lastName;
             current.directPeer = '';
+            if (current.videoSession || current.startingVoice) stopVoice(current, false);
           }
           if (current !== active) return;
           if (activeModal === 'verify' && current.verifyPeer === id) closeModal(false);
@@ -2002,14 +2125,27 @@
             if (current.direct && id === current.directPeer) current.directName = peer.name;
             if (!current.direct) learnTopics(current, packet.topics);
             const call = typeof packet.call === 'string' && messagePattern.test(packet.call) ? packet.call : null;
+            const camera = current.direct && call && typeof packet.camera === 'string' && messagePattern.test(packet.camera)
+              ? packet.camera : undefined;
             const voice = call ? (voiceChannels.includes(packet.voice) ? packet.voice : voiceChannels[0]) : null;
             const speaking = Boolean(packet.speaking);
-            const changed = peer.call !== call || peer.voice !== voice || peer.muted !== Boolean(packet.muted);
+            const endedVideoCall = current.direct && current.videoSession && current.call && peer.call && !call;
+            const changed = peer.call !== call || peer.camera !== camera || peer.voice !== voice || peer.muted !== Boolean(packet.muted);
             if (call !== peer.call) clearAudio(peer);
             peer.call = call;
+            peer.camera = camera;
+            if (camera && peer.pendingVideo?.call === call && peer.pendingVideo.camera === camera) {
+              peer.video = peer.pendingVideo;
+              peer.pendingVideo = undefined;
+            }
             peer.voice = voice;
             peer.muted = Boolean(packet.muted);
             peer.speaking = speaking;
+            if (endedVideoCall) {
+              stopVoice(current);
+              return;
+            }
+            if (current.call && camera) current.videoSession = true;
             syncVoice(current, id, peer);
             if (changed || previousName !== name || topicCount !== current.topics.size) drawPeople(current);
             else drawVoice(current);
@@ -2061,6 +2197,19 @@
           peer.remoteStream = stream;
           peer.streamCall = call;
           syncVoice(current, id, peer);
+        },
+        video(id, stream, call, camera) {
+          const peer = current.peers.get(id);
+          if (current !== active || !current.direct || id !== current.directPeer || !peer ||
+              typeof call !== 'string' || !messagePattern.test(call) ||
+              typeof camera !== 'string' || !messagePattern.test(camera)) return;
+          const video = { call, camera, stream };
+          if (call === peer.call && camera === peer.camera) peer.video = video;
+          else peer.pendingVideo = video;
+          stream.getVideoTracks()[0].addEventListener('ended', () => {
+            if (active === current && current.peers.get(id) === peer) drawDirectVideo(current);
+          }, { once: true });
+          drawDirectVideo(current);
         },
         fileReady(id, direction, ready) {
           const peer = current.peers.get(id);
@@ -2471,6 +2620,7 @@
       }
     }, options);
     get('strip-mute').addEventListener('click', () => toggleMute(active), options);
+    get('strip-camera').addEventListener('click', () => void toggleCamera(active), options);
     get('strip-leave').addEventListener('click', () => {
       if (!active) return;
       const direct = active.direct;
@@ -3047,11 +3197,13 @@
     get('direct-verify').addEventListener('click', event => {
       if (active?.directPeer) openVerify(active, active.directPeer, event.currentTarget);
     }, options);
-    get('direct-call').addEventListener('click', () => {
-      if (active?.direct && active.directPeer && active.peers.has(active.directPeer)) {
-        void joinVoice(active, voiceChannels[0]);
-      }
-    }, options);
+    for (const control of ['direct-call', 'direct-video']) {
+      get(control).addEventListener('click', () => {
+        if (active?.direct && active.directPeer && active.peers.has(active.directPeer)) {
+          void joinVoice(active, voiceChannels[0], control === 'direct-video');
+        }
+      }, options);
+    }
 
     get('compose').addEventListener('submit', async event => {
       event.preventDefault();
@@ -3125,7 +3277,7 @@
       }
     }, options);
 
-    async function joinVoice(current, selected) {
+    async function joinVoice(current, selected, video = false) {
       if (!current?.transport || current.startingVoice) return;
       if (current.stream && current.voice === selected) {
         stopVoice(current);
@@ -3141,11 +3293,19 @@
         report('');
         return;
       }
-      current.startingVoice = true;
+      const request = {};
+      current.startingVoice = request;
       drawVoice(current);
+      drawDirectHeader(current);
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-        if (current !== active) { stream.getTracks().forEach(track => track.stop()); return; }
+        const media = await navigator.mediaDevices.getUserMedia({ audio: true, video });
+        if (current !== active || current.startingVoice !== request) {
+          media.getTracks().forEach(track => track.stop());
+          return;
+        }
+        const stream = video ? new MediaStream(media.getAudioTracks()) : media;
+        if (video) useCamera(current, new MediaStream(media.getVideoTracks()));
+        else current.videoSession = Boolean(current.direct && current.peers.get(current.directPeer)?.camera);
         current.stream = stream;
         current.call = crypto.randomUUID();
         current.callStarted = performance.now();
@@ -3165,10 +3325,12 @@
           if (active === current && current.stream === stream) stopVoice(current);
         }, { once: true });
       } catch {
-        if (current === active) {
+        if (current === active && current.startingVoice === request) {
           current.startingVoice = false;
           drawVoice(current);
-          report('Could not access your microphone. Check browser permissions.');
+          drawDirectHeader(current);
+          report(video ? 'Could not access your camera or microphone. Check browser permissions.'
+            : 'Could not access your microphone. Check browser permissions.');
         }
       }
     }
