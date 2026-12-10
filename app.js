@@ -6,6 +6,7 @@ import { createModal } from './src/ui/modal.mjs';
 import { createProtocol, dm, selectedPeer } from './src/ui/protocol.mjs';
 import { createRoomUi } from './src/ui/room-ui.mjs';
 import { createStorage } from './src/ui/storage.mjs';
+import { createSwUpdates } from './src/ui/sw-updates.mjs';
 import { render } from './src/ui/template.mjs';
 import { createToasts } from './src/ui/toasts.mjs';
 import { createRoomTransport } from './src/ui/transport.mjs';
@@ -31,10 +32,15 @@ function mount(container) {
 
   let active = null;
   let pageSuspended = false;
+  let swUpdates;
   const getActive = () => active;
-  const setActive = next => { active = next; };
+  const setActive = next => {
+    active = next;
+    swUpdates?.syncContext();
+  };
 
   const toasts = createToasts({ get, getActive });
+  swUpdates = createSwUpdates({ toasts, getActive, signal });
   const protocol = createProtocol({ get, getActive, report: toasts.report });
   const modal = createModal({ get, inviteField, narrow, signal, getActive });
   const storage = createStorage({
@@ -213,6 +219,7 @@ function mount(container) {
 
   storage.loadPreferences();
   identityUi.init();
+  void swUpdates.init();
 
   window.addEventListener('pagehide', event => {
     pageSuspended = true;
@@ -237,7 +244,7 @@ function mount(container) {
 
   return () => {
     events.abort();
-    toasts.clearToasts();
+    toasts.clearToasts({ includePersistent: true });
     lobbyPairing.closePairing();
     trusted.stopTrustedListeners();
     roomTransport.leave(false);

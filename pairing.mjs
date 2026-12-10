@@ -1,5 +1,5 @@
-import { joinRoom } from './lib/nostr.bundle.mjs';
-import { authenticateIdentity } from './src/crypto/auth.mjs?v=trusted-room-sessions-3';
+import { joinRoom } from './lib/nostr.bundle.mjs?v=sw-1';
+import { authenticateIdentity } from './src/crypto/auth.mjs?v=sw-1';
 
 const prefix = 'relay-chat-pair:';
 const codePattern = /^[a-f0-9]{32}$/;

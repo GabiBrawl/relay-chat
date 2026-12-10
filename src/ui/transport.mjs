@@ -4,6 +4,45 @@ import { parseInvite, roomInvite } from './invites.mjs';
 import { dm } from './protocol.mjs';
 import { savedName } from './storage.mjs';
 
+function formatEta(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 1) return '';
+  const rounded = Math.ceil(seconds);
+  if (rounded < 60) return `${rounded}s left`;
+  const minutes = Math.floor(rounded / 60);
+  const remSeconds = rounded % 60;
+  if (minutes < 60) return `${minutes}m ${String(remSeconds).padStart(2, '0')}s left`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${minutes % 60}m left`;
+}
+
+function updateTransferStats(state, bytes, total, now) {
+  state.startedAt ??= now;
+  state.startBytes ??= bytes;
+  state.sampleTime ??= now;
+  state.sampleBytes ??= bytes;
+  const elapsed = now - state.sampleTime;
+  if (elapsed >= 450 && bytes > state.sampleBytes) {
+    const instant = (bytes - state.sampleBytes) / elapsed * 1000;
+    state.rate = state.rate ? state.rate * 0.55 + instant * 0.45 : instant;
+    state.sampleTime = now;
+    state.sampleBytes = bytes;
+  } else if (state.rate === undefined && now - state.startedAt >= 300 && bytes > state.startBytes) {
+    state.rate = (bytes - state.startBytes) / (now - state.startedAt) * 1000;
+  }
+  const percent = total > 0 ? Math.min(100, Math.floor(bytes / total * 1000) / 10) : 100;
+  const eta = state.rate > 0 && bytes < total ? formatEta((total - bytes) / state.rate) : '';
+  return { percent, rate: state.rate, eta };
+}
+
+function formatProgressDetail(state, bytes, total, stats, now) {
+  const { percent, rate, eta } = updateTransferStats(state, bytes, total, now);
+  const parts = [`${sizeFormat.format(percent)}%`, `${formatSize(bytes)} / ${formatSize(total)}`];
+  if (rate !== undefined) parts.push(`${formatSize(rate)}/s`);
+  if (eta) parts.push(eta);
+  if (stats?.lanes > 1) parts.push(`${stats.lanes} connections`);
+  return parts.join(' · ');
+}
+
 export function createRoomTransport({
   root,
   get,
@@ -214,28 +253,29 @@ export function createRoomTransport({
         const file = current.filePulls.get(id)?.file;
         if (direction === 'receive' && file) file.detail.textContent = message;
       },
-      fileProgress(id, direction, bytes, total) {
+      fileProgress(id, direction, bytes, total, stats = {}) {
         if (getActive() !== current || total <= 0) return;
         const now = performance.now();
         if (direction === 'send') {
           const upload = current.fileUploads.get(id);
           if (!upload) return;
-          const elapsed = now - upload.sampleTime;
-          if (elapsed < 500 && bytes < total && upload.rate !== undefined) return;
-          upload.rate = (bytes - upload.sampleBytes) / Math.max(elapsed, 1) * 1000;
-          upload.sampleTime = now;
-          upload.sampleBytes = bytes;
+          if (upload.lastUi && bytes < total && now - upload.lastUi < 120) return;
+          upload.lastUi = now;
           upload.meter.value = bytes / total;
-          upload.detail.textContent = `${sizeFormat.format(bytes / total * 100)}% · ${formatSize(upload.rate)}/s`;
+          upload.detail.textContent = formatProgressDetail(upload, bytes, total, stats, now);
           return;
         }
         const file = current.filePulls.get(id)?.file;
         if (!file) return;
-        if (!file.meter.hidden && bytes < total && now - file.lastProgress < 80) return;
+        if (!file.meter.hidden && bytes < total && now - (file.lastProgress || 0) < 120) return;
         file.lastProgress = now;
+        file.transferStats ??= {};
         file.meter.hidden = false;
         file.meter.value = bytes / total;
-        file.detail.textContent = `${formatSize(bytes)} of ${formatSize(total)}`;
+        file.detail.textContent = formatProgressDetail(file.transferStats, bytes, total, stats, now);
+      },
+      filePaused(id, direction, state) {
+        if (direction === 'receive') filesUi.pauseFilePull(current, id, state);
       },
       fileDone: (...args) => filesUi.finishFile(current, ...args),
       error(code) {
@@ -278,6 +318,8 @@ export function createRoomTransport({
     }
     for (const source of current.fileSources.values()) filesUi.discardSource(source);
     current.fileSources.clear();
+    filesUi.clearPausedTransfers(current);
+    void filesUi.syncWakeLock(current);
     timeline.replaceChildren(empty);
     messages.showReactions();
     empty.hidden = false;
@@ -323,6 +365,7 @@ export function createRoomTransport({
         if (getActive() === current && pending) pending.push(() => handler(...args));
         else if (getActive() === current && current.transport === transport) handler(...args);
         else if (event === 'fileDone' && args[3]?.writer) filesUi.discardSource(args[3]);
+        else if (event === 'filePaused' && args[2]?.writer) filesUi.discardSource(args[2]);
       }
     ]));
     transport = await connectChat({
@@ -442,6 +485,7 @@ export function createRoomTransport({
       filePulls: new Map(),
       fileUploads: new Map(),
       fileRequests: new Map(),
+      pausedTransfers: { byId: new Map(), byFp: new Map() },
       publicHistory: []
     };
     void current.identity.catch(() => {});
@@ -515,6 +559,8 @@ export function createRoomTransport({
     get('upload-rates').replaceChildren();
     current.fileRequests.clear();
     current.fileUploads.clear();
+    filesUi.updateHostCounts(current);
+    void filesUi.syncWakeLock(current);
     current.peers.clear();
     current.directPeer = '';
     current.voiceView = '';

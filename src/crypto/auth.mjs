@@ -1,4 +1,4 @@
-import { deviceId, importPublicKey } from '../../lib/identity.bundle.mjs';
+import { deviceId, importPublicKey } from '../../lib/identity.bundle.mjs?v=sw-1';
 
 const encode = new TextEncoder();
 const keyPattern = /^04[0-9a-f]{128}$/;

@@ -1,9 +1,10 @@
 const baseUrl = new URL('../../', import.meta.url);
 
-export const roomUrl = new URL('./room.mjs?v=trusted-room-sessions-3', baseUrl).href;
-export const filesUrl = new URL('./files.mjs', baseUrl).href;
-export const pairingUrl = new URL('./pairing.mjs?v=trusted-room-sessions-3', baseUrl).href;
-export const identityUrl = new URL('./lib/identity.bundle.mjs?v=trust-restore-1', baseUrl).href;
+export const swUrl = new URL('./sw.js', baseUrl).href;
+export const roomUrl = new URL('./room.mjs?v=sw-1', baseUrl).href;
+export const filesUrl = new URL('./files.mjs?v=sw-1', baseUrl).href;
+export const pairingUrl = new URL('./pairing.mjs?v=sw-1', baseUrl).href;
+export const identityUrl = new URL('./lib/identity.bundle.mjs?v=sw-1', baseUrl).href;
 export const inviteUrl = new URL('./', baseUrl);
 export const productionUrl = new URL('https://chat.gabibrawl.dev/');
 export const legacyOrigin = 'https://www.gabibrawl.dev';

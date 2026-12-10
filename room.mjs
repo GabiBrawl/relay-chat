@@ -1,11 +1,13 @@
-import { joinRoom } from './lib/nostr.bundle.mjs';
-import { createTransfer } from './lib/transfer.mjs';
-import { authenticateIdentity, extractDtlsFingerprints } from './src/crypto/auth.mjs?v=trusted-room-sessions-3';
-export { extractDtlsFingerprints } from './src/crypto/auth.mjs?v=trusted-room-sessions-3';
+import { joinRoom } from './lib/nostr.bundle.mjs?v=sw-1';
+import { createPeerLanePool } from './lib/peer-lanes.mjs?v=sw-1';
+import { createTransfer } from './lib/transfer.mjs?v=sw-1';
+import { authenticateIdentity, extractDtlsFingerprints } from './src/crypto/auth.mjs?v=sw-1';
+export { extractDtlsFingerprints } from './src/crypto/auth.mjs?v=sw-1';
 
 export const roomLimit = 8;
-const fileBufferLimit = 1024 * 1024;
-const fileBufferThreshold = fileBufferLimit / 2;
+const fileBufferMin = 512 * 1024;
+const fileBufferMax = 4 * 1024 * 1024;
+const fileBufferThreshold = fileBufferMin >> 1;
 
 export async function derivePeerVerification(roomCode, selfId, localDtls, peerId, remoteDtls) {
   if (!selfId || !peerId || !localDtls.length || !remoteDtls.length || !globalThis.crypto?.subtle) return null;
@@ -28,29 +30,69 @@ export async function derivePeerVerification(roomCode, selfId, localDtls, peerId
   };
 }
 
-async function sendChunk(channel, data, signal) {
-  if (channel.bufferedAmount > fileBufferLimit) {
-    await new Promise((resolve, reject) => {
-      const events = new AbortController();
-      const finish = error => {
-        events.abort();
-        signal.removeEventListener('abort', fail);
-        error ? reject(error) : resolve();
-      };
-      const fail = () => finish(new Error('File connection closed.'));
-      channel.addEventListener('bufferedamountlow', () => finish(), { signal: events.signal });
-      signal.addEventListener('abort', fail, { once: true });
-      if (signal.aborted || channel.readyState !== 'open') fail();
-    });
+async function waitForBufferLow(channel, signal) {
+  await new Promise((resolve, reject) => {
+    const events = new AbortController();
+    const finish = error => {
+      events.abort();
+      signal.removeEventListener('abort', fail);
+      error ? reject(error) : resolve();
+    };
+    const fail = () => finish(new Error('File connection closed.'));
+    channel.addEventListener('bufferedamountlow', () => finish(), { signal: events.signal });
+    channel.addEventListener('close', fail, { signal: events.signal });
+    channel.addEventListener('error', fail, { signal: events.signal });
+    signal.addEventListener('abort', fail, { once: true });
+    if (signal.aborted || channel.readyState !== 'open') fail();
+  });
+}
+
+function createChannelBuffer(channel, signal) {
+  let limit = fileBufferMin;
+  let windowStart = performance.now();
+  let windowStartBuffered = channel.bufferedAmount || 0;
+  let windowBytesSent = 0;
+  let rateEma = 0;
+  channel.bufferedAmountLowThreshold = fileBufferThreshold;
+
+  function sampleDrain() {
+    const now = performance.now();
+    const dt = now - windowStart;
+    if (dt < 250) return;
+    const buffered = channel.bufferedAmount || 0;
+    if (dt < 2000) {
+      const drained = Math.max(0, windowStartBuffered + windowBytesSent - buffered);
+      if (drained > 0) {
+        const instRate = (drained * 1000) / dt;
+        rateEma = rateEma ? rateEma * 0.5 + instRate * 0.5 : instRate;
+        const nextLimit = Math.min(fileBufferMax, Math.max(fileBufferMin, Math.round(rateEma * 0.25)));
+        if (Math.abs(nextLimit - limit) >= 64 * 1024) {
+          limit = nextLimit;
+          channel.bufferedAmountLowThreshold = limit >> 1;
+        }
+      }
+    }
+    windowStart = now;
+    windowStartBuffered = buffered;
+    windowBytesSent = 0;
   }
-  if (signal.aborted || channel.readyState !== 'open') throw new Error('File connection closed.');
-  channel.send(data);
+
+  return async payload => {
+    sampleDrain();
+    if (channel.bufferedAmount > limit) {
+      await waitForBufferLow(channel, signal);
+      sampleDrain();
+    }
+    if (signal.aborted || channel.readyState !== 'open') throw new Error('File connection closed.');
+    channel.send(payload);
+    windowBytesSent += payload.byteLength ?? payload.length ?? 0;
+  };
 }
 
 export async function connectChat({ code, password, direct = false, identity, expectedDevice, callbacks }) {
-  const protection = password ? await import('./lib/password-session.mjs?v=trusted-room-sessions-3') : null;
+  const protection = password ? await import('./lib/password-session.mjs?v=sw-1') : null;
   const passwordSession = await protection?.preparePasswordSession(code, password);
-  const mediaTools = passwordSession ? await import('./lib/sealed-media.mjs') : null;
+  const mediaTools = passwordSession ? await import('./lib/sealed-media.mjs?v=sw-1') : null;
   const room = joinRoom({
     appId: passwordSession ? 'gabibrawl-relay-chat-password-prototype-v1' : 'gabibrawl-portfolio-relay-chat-v1',
     identity: 'none',
@@ -72,15 +114,28 @@ export async function connectChat({ code, password, direct = false, identity, ex
   const peers = new Map();
   let closed = false;
 
+  function createChannelSender(channel, frame, signal) {
+    const sendWithBuffer = createChannelBuffer(channel, signal);
+    let txQueue = Promise.resolve();
+    return data => {
+      const sealed = frame ? frame.seal(data) : Promise.resolve(data);
+      void sealed.catch(() => {});
+      const operation = txQueue.then(async () => sendWithBuffer(await sealed));
+      txQueue = operation.catch(() => {});
+      return operation;
+    };
+  }
+
   function removePeer(id) {
     const peer = peers.get(id);
     if (!peer) return;
     peers.delete(id);
+    peer.lanePool?.close();
     peer.events.abort();
     peer.control?.close();
     for (const { transfer, channel, lifetime } of peer.files.values()) {
       lifetime.abort();
-      transfer.close();
+      transfer.close({ preserve: true });
       channel.close();
     }
     if (peer.ready) callbacks.leave(id);
@@ -88,6 +143,10 @@ export async function connectChat({ code, password, direct = false, identity, ex
 
   function receivePacket(peerId, packet) {
     const peer = peers.get(peerId);
+    if (packet?.kind === 'file-lane') {
+      if (peer?.ready) void peer.lanePool?.handleSignal(packet);
+      return;
+    }
     if (peer?.ready) callbacks.message(peerId, packet);
     else if (peer?.pending.length < 32) peer.pending.push(packet);
   }
@@ -136,7 +195,7 @@ export async function connectChat({ code, password, direct = false, identity, ex
           if (!peer.events.signal.aborted) activatePeer(peerId, connection, peer, peerIdentity);
         }, packet => receivePacket(peerId, packet), (verified, reason) => rejectPeer(verified ? null :
           reason === 'handshake' ? 'password-auth-failed' : 'peer-connect-failed'),
-        data => sendChunk(channel, data, peer.events.signal));
+        createChannelSender(channel, null, peer.events.signal));
       } catch {
         rejectPeer('password-auth-failed');
       }
@@ -145,8 +204,36 @@ export async function connectChat({ code, password, direct = false, identity, ex
 
   function activatePeer(peerId, connection, peer, identity) {
     peer.ready = true;
+    const rtcConfig = {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun.cloudflare.com:3478' }
+      ]
+    };
+    peer.lanePool = createPeerLanePool({
+      isOfferer: self.peerId < peerId,
+      rtcConfig,
+      signal: peer.events.signal,
+      sendSignal: packet => (action ? action.send(packet, { target: peerId }) : peer.sealed.send(packet)).catch(() => {}),
+      maxAuxLanes: () => (direct || peers.size === 1 ? 5 : 2),
+      protection,
+      sealed: peer.sealed,
+      bufferThreshold: fileBufferThreshold,
+      extractDtlsFingerprints,
+      createSender: createChannelSender,
+      isTransferBusy: () => [...peer.files.values()].some(({ transfer }) => transfer.busy),
+      onLane({ slot, direction, maxMessageSize, send, drop }) {
+        const entry = peer.files.get(direction);
+        if (!entry) return { receive() {}, close() {} };
+        return entry.transfer.attachLane({ id: slot, maxMessageSize, send, drop });
+      }
+    });
     callbacks.join(peerId, identity);
-    for (const packet of peer.pending.splice(0)) callbacks.message(peerId, packet);
+    for (const packet of peer.pending.splice(0)) {
+      if (packet?.kind === 'file-lane') void peer.lanePool.handleSignal(packet);
+      else callbacks.message(peerId, packet);
+    }
     function bindFiles(direction, id) {
       const messageSize = connection.sctp?.maxMessageSize;
       if (peer.sealed && messageSize > 0 && messageSize <= protection.sealedFileOverhead) {
@@ -160,13 +247,15 @@ export async function connectChat({ code, password, direct = false, identity, ex
       const transfer = createTransfer({
         maxMessageSize: frame ? (messageSize || 16 * 1024) - protection.sealedFileOverhead : messageSize,
         allowLargeWindow: () => peers.size === 1,
-        send: async data => sendChunk(channel, frame ? await frame.seal(data) : data, lifetime.signal),
+        requestLanes: count => peer.lanePool?.ensureAuxCount(count - 1),
+        send: createChannelSender(channel, frame, lifetime.signal),
         offer(name, size, metadata) {
           if (direction === 'receive') callbacks.fileOffer(peerId, size, metadata.id);
           else void transfer.reject();
         },
         update: message => callbacks.fileUpdate(peerId, direction, message),
-        progress: (bytes, total) => callbacks.fileProgress(peerId, direction, bytes, total),
+        progress: (bytes, total, stats) => callbacks.fileProgress(peerId, direction, bytes, total, stats),
+        paused: state => callbacks.filePaused?.(peerId, direction, state),
         done: (message, blob, _name, writer, fileId, integrity) =>
           callbacks.fileDone(peerId, direction, message, { blob, writer, fileId, integrity }),
         failed: error => callbacks.fileDone(peerId, direction, error.message)
@@ -174,15 +263,14 @@ export async function connectChat({ code, password, direct = false, identity, ex
       peer.files.set(direction, { transfer, channel, lifetime });
       const options = { signal: peer.events.signal };
       channel.addEventListener('open', () => callbacks.fileReady(peerId, direction, true), options);
-      if (frame) protection.readOrdered(channel, async data => {
-        const plaintext = await frame.open(data);
+      if (frame) protection.readOrdered(channel, plaintext => {
         if (!lifetime.signal.aborted) transfer.receive(plaintext);
-      }, closeFileChannel, lifetime.signal);
+      }, closeFileChannel, lifetime.signal, data => frame.open(data));
       else channel.addEventListener('message', event => transfer.receive(event.data), options);
       function closeFileChannel() {
         if (lifetime.signal.aborted) return;
         lifetime.abort();
-        transfer.close();
+        transfer.close({ preserve: true });
         channel.close();
         peer.files.delete(direction);
         callbacks.fileReady(peerId, direction, false);

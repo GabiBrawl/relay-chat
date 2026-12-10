@@ -1,4 +1,4 @@
-import { fileIdPattern, riskyFileExtension, riskyFileType, topicPattern } from './constants.mjs';
+import { fileIdPattern, riskyFileExtension, riskyFileType, sizeFormat, topicPattern } from './constants.mjs';
 import { button, chevronIcon, downloadIcon, downloadLink, fileIcon, formatSize, node } from './dom.mjs';
 
 export function createFilesUi({
@@ -15,9 +15,162 @@ export function createFilesUi({
   learnTopics,
   selectedPeer
 }) {
+  let wakeLock;
+  let wakeLockWanted = false;
+  let wakeLockPending = false;
+
+  async function syncWakeLock(current) {
+    const activeNow = Boolean(current && getActive() === current &&
+      (current.fileUploads.size > 0 || [...current.filePulls.values()].some(pull => pull.timer === undefined)));
+    wakeLockWanted = activeNow;
+    if (typeof navigator === 'undefined' || !navigator.wakeLock?.request) return;
+    if (!wakeLockWanted) {
+      const lock = wakeLock;
+      wakeLock = undefined;
+      await lock?.release?.().catch(() => {});
+      return;
+    }
+    if (wakeLock || wakeLockPending) return;
+    wakeLockPending = true;
+    try {
+      const lock = await navigator.wakeLock.request('screen');
+      lock.addEventListener?.('release', () => {
+        if (wakeLock === lock) wakeLock = undefined;
+      });
+      if (!wakeLockWanted) await lock.release?.().catch(() => {});
+      else wakeLock = lock;
+    } catch {
+    } finally {
+      wakeLockPending = false;
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') void syncWakeLock(getActive());
+    }, { signal });
+  }
+
   function discardSource(source) {
+    if (!source) return;
     if (source.url) URL.revokeObjectURL(source.url);
     void source.writer?.discard?.();
+    if (source.writer && !source.writer.discard) void source.writer.abort?.().catch(() => {});
+    if (source.stripeSlots) source.stripeSlots = null;
+    if (source.chunks) source.chunks = null;
+  }
+
+  function fpKeyFor(name, size, fp) {
+    return fp ? `${fp}\0${size}\0${name}` : '';
+  }
+
+  function findPausedTransfer(current, file) {
+    const paused = current?.pausedTransfers;
+    if (!paused) return undefined;
+    const byId = paused.byId.get(file.fileId);
+    if (byId && byId.size === file.size) return byId;
+    const fpk = fpKeyFor(file.name, file.size, file.fp);
+    const byFp = fpk ? paused.byFp.get(fpk) : undefined;
+    if (byFp && byFp.size === file.size) return byFp;
+    return undefined;
+  }
+
+  function savePausedTransfer(current, file, state) {
+    if (!current?.pausedTransfers || !file || !state) return undefined;
+    const entry = {
+      ...state,
+      id: state.id || file.fileId,
+      fp: state.fp || file.fp || '',
+      name: state.name || file.name,
+      size: state.size ?? file.size,
+      file
+    };
+    const oldById = current.pausedTransfers.byId.get(entry.id);
+    if (oldById && oldById !== entry && oldById.writer !== entry.writer) discardSource(oldById);
+    const fpk = fpKeyFor(entry.name, entry.size, entry.fp);
+    const oldByFp = fpk ? current.pausedTransfers.byFp.get(fpk) : undefined;
+    if (oldByFp && oldByFp !== entry && oldByFp !== oldById && oldByFp.writer !== entry.writer) {
+      if (oldByFp.file && oldByFp.file.pausedState === oldByFp) oldByFp.file.pausedState = undefined;
+      discardSource(oldByFp);
+    }
+    current.pausedTransfers.byId.set(entry.id, entry);
+    if (fpk) current.pausedTransfers.byFp.set(fpk, entry);
+    file.pausedState = entry;
+    return entry;
+  }
+
+  function takePausedTransfer(current, file) {
+    const entry = (file.pausedState && file.pausedState.size === file.size ? file.pausedState : null) ||
+      findPausedTransfer(current, file);
+    if (!entry) return undefined;
+    if (current.pausedTransfers?.byId.get(entry.id) === entry) current.pausedTransfers.byId.delete(entry.id);
+    const fpk = fpKeyFor(entry.name, entry.size, entry.fp);
+    if (fpk && current.pausedTransfers?.byFp.get(fpk) === entry) current.pausedTransfers.byFp.delete(fpk);
+    const prevFile = entry.file;
+    if (prevFile) prevFile.pausedState = undefined;
+    file.pausedState = undefined;
+    if (prevFile && prevFile !== file) {
+      prevFile.error = '';
+      paintFile(current, prevFile);
+    }
+    return entry;
+  }
+
+  function deletePausedEntry(current, entry, { discard = false } = {}) {
+    if (!entry) return;
+    if (current?.pausedTransfers?.byId.get(entry.id) === entry) current.pausedTransfers.byId.delete(entry.id);
+    const fpk = fpKeyFor(entry.name, entry.size, entry.fp);
+    if (fpk && current?.pausedTransfers?.byFp.get(fpk) === entry) current.pausedTransfers.byFp.delete(fpk);
+    const owner = entry.file;
+    if (owner && owner.pausedState === entry) owner.pausedState = undefined;
+    if (discard) discardSource(entry);
+    if (owner) {
+      owner.error = '';
+      paintFile(current, owner);
+    }
+  }
+
+  function clearPausedTransfers(current) {
+    if (!current?.pausedTransfers) return;
+    const seen = new Set();
+    for (const entry of current.pausedTransfers.byId.values()) seen.add(entry);
+    for (const entry of current.pausedTransfers.byFp.values()) seen.add(entry);
+    current.pausedTransfers.byId.clear();
+    current.pausedTransfers.byFp.clear();
+    for (const entry of seen) {
+      if (entry.file) entry.file.pausedState = undefined;
+      discardSource(entry);
+    }
+  }
+
+  function updateHostCounts(current) {
+    if (!current) return;
+    const counts = new Map();
+    for (const upload of current.fileUploads.values()) {
+      counts.set(upload.fileId, (counts.get(upload.fileId) || 0) + 1);
+    }
+    const batchCounts = new Map();
+    for (const file of current.files.values()) {
+      const count = counts.get(file.fileId) || 0;
+      const own = file.senderId === current.transport?.id;
+      if (own) {
+        if (file.batch) batchCounts.set(file.batch, (batchCounts.get(file.batch) || 0) + count);
+        file.detail.textContent = count > 0
+          ? `${count} ${count === 1 ? 'peer' : 'peers'} downloading right now`
+          : '';
+      } else if (!file.intent && !file.pausedState && current.fileSources.has(file.fileId)) {
+        const hostLabel = count > 0 ? `${count} ${count === 1 ? 'peer' : 'peers'} downloading from you` : '';
+        file.detail.textContent = [hostLabel, file.completedSummary].filter(Boolean).join(' · ') ||
+          (file.ready ? '' : 'Waiting for a device with this file.');
+      }
+    }
+    for (const batch of current.fileBatches.values()) {
+      if (!batch.own) continue;
+      const count = batchCounts.get(batch) || 0;
+      batch.status.textContent = count > 0
+        ? `${count} active ${count === 1 ? 'download' : 'downloads'} right now`
+        : '';
+    }
   }
 
   function downloadFile(file, source) {
@@ -60,9 +213,38 @@ export function createFilesUi({
   }
 
   function paintFile(current, file) {
+    const own = file.senderId === current.transport?.id;
     file.ready = current.fileSources.has(file.fileId) || [...file.sources].some(id => current.peers.get(id)?.fileReceive);
     file.download.disabled = Boolean(file.intent) || !file.ready;
-    if (!file.intent) file.detail.textContent = file.error || (file.ready ? '' : 'Waiting for a device with this file.');
+    const paused = !own && !current.fileSources.has(file.fileId) ? (file.pausedState || findPausedTransfer(current, file)) : undefined;
+    if (!file.intent) {
+      file.pause.hidden = true;
+      if (paused) {
+        const pct = file.size > 0 ? `${sizeFormat.format(Math.floor(paused.received / file.size * 1000) / 10)}%` : '0%';
+        const prefix = file.error || 'Paused';
+        const hint = file.ready ? 'click Download to resume' : 'waiting for peer to reconnect';
+        file.meter.hidden = false;
+        file.meter.value = file.size > 0 ? Math.min(1, paused.received / file.size) : 0;
+        file.cancel.textContent = 'Discard';
+        file.cancel.hidden = false;
+        file.actions.hidden = false;
+        file.download.title = `Resume ${file.name}`;
+        file.download.setAttribute('aria-label', `Resume ${file.name}`);
+        file.detail.textContent = `${prefix} · ${pct} (${formatSize(paused.received)} / ${formatSize(file.size)}) saved — ${hint}`;
+      } else {
+        file.meter.hidden = true;
+        file.cancel.textContent = 'Cancel';
+        file.cancel.hidden = true;
+        file.actions.hidden = true;
+        file.download.title = `Download ${file.name}`;
+        file.download.setAttribute('aria-label', `Download ${file.name}`);
+        if (own) {
+          updateHostCounts(current);
+        } else {
+          file.detail.textContent = file.error || file.completedSummary || (file.ready ? '' : 'Waiting for a device with this file.');
+        }
+      }
+    }
     if (file.batch) paintFileBatch(current, file.batch);
   }
 
@@ -70,7 +252,14 @@ export function createFilesUi({
     if (file.intent || current.fileSources.has(file.fileId)) return;
     file.intent = intent;
     file.error = '';
+    file.completedSummary = '';
+    file.transferStats = undefined;
+    file.lastProgress = 0;
     file.attempted = new Set();
+    file.pause.hidden = true;
+    file.cancel.textContent = 'Cancel';
+    file.cancel.hidden = true;
+    file.actions.hidden = true;
     file.detail.textContent = 'Waiting for a file connection…';
     paintFile(current, file);
   }
@@ -81,23 +270,51 @@ export function createFilesUi({
     current.filePulls.delete(source);
     clearTimeout(pull.timer);
     pull.file.source = undefined;
-    pull.file.meter.hidden = true;
-    pull.file.cancel.hidden = true;
+    pull.file.pause.hidden = true;
+    if (!pull.file.pausedState) {
+      pull.file.meter.hidden = true;
+      pull.file.cancel.hidden = true;
+      pull.file.actions.hidden = true;
+    }
+    void syncWakeLock(current);
     return pull.file;
   }
 
+  function pauseFilePull(current, source, state) {
+    if (getActive() !== current || !state) {
+      discardSource(state);
+      return;
+    }
+    const pull = current.filePulls.get(source);
+    const file = pull?.file;
+    if (!file) {
+      discardSource(state);
+      return;
+    }
+    pull.pausedEmitted = true;
+    savePausedTransfer(current, file, state);
+  }
+
   function failFilePull(current, source, message) {
-    const cancelled = current.filePulls.get(source)?.cancelled;
+    const pull = current.filePulls.get(source);
+    const cancelled = pull?.cancelled;
+    const manuallyPaused = pull?.paused;
     const file = releaseFilePull(current, source);
     if (!file || getActive() !== current) return;
+    if (cancelled) {
+      const existing = file.pausedState || findPausedTransfer(current, file);
+      if (existing) deletePausedEntry(current, existing, { discard: true });
+    }
     file.attempted.add(source);
-    file.error = message;
-    if (cancelled || ![...file.sources].some(id => current.peers.get(id)?.fileReceive !== false &&
+    file.error = manuallyPaused ? 'Paused' : message;
+    file.transferStats = undefined;
+    file.completedSummary = '';
+    if (cancelled || manuallyPaused || ![...file.sources].some(id => current.peers.get(id)?.fileReceive !== false &&
         current.peers.has(id) && !file.attempted.has(id))) {
       file.intent = undefined;
       paintFile(current, file);
     }
-    startFilePulls(current);
+    if (!manuallyPaused) startFilePulls(current);
   }
 
   function startFilePulls(current) {
@@ -135,20 +352,37 @@ export function createFilesUi({
     }
     clearTimeout(pull.timer);
     pull.timer = undefined;
+    pull.pausedEmitted = false;
     const file = pull.file;
+    const resume = takePausedTransfer(current, file);
     try {
-      const writer = await current.fileTools.receiveDestination(size, {
-        memoryOnly: !current.persistent,
+      const writer = resume?.writer || await current.fileTools.receiveDestination(size, {
+        guest: !current.persistent,
         preview: file.intent !== 'batch' && current.fileTools.isImagePreview(file.mimeType, size)
       });
       if (getActive() !== current || current.filePulls.get(source) !== pull) {
-        await writer?.abort();
+        if (resume) savePausedTransfer(current, resume.file || file, resume);
+        else await writer?.abort();
         return;
       }
-      await transfer.accept(writer);
-      if (current.filePulls.get(source) === pull) file.cancel.hidden = !transfer.canCancel;
+      let acceptOptions;
+      if (resume?.striped) {
+        acceptOptions = { resume };
+      } else if (resume && !resume.striped && resume.received > 0 && resume.chunks) {
+        const tailHash = await current.fileTools.sliceDigest(new Blob(resume.chunks), resume.received);
+        acceptOptions = { offset: resume.received, tailHash, chunks: resume.chunks };
+      }
+      await transfer.accept(writer, acceptOptions);
+      if (current.filePulls.get(source) === pull) {
+        file.pause.hidden = !transfer.canPause;
+        file.cancel.textContent = 'Cancel';
+        file.cancel.hidden = !transfer.canCancel;
+        file.actions.hidden = file.pause.hidden && file.cancel.hidden;
+        void syncWakeLock(current);
+      }
     } catch (error) {
       if (current.filePulls.get(source) !== pull) return;
+      if (resume && !pull.pausedEmitted) savePausedTransfer(current, resume.file || file, resume);
       await transfer.reject();
       failFilePull(current, source, error.message);
     }
@@ -176,6 +410,8 @@ export function createFilesUi({
   function removeUpload(current, peer) {
     current.fileUploads.get(peer)?.row.remove();
     current.fileUploads.delete(peer);
+    updateHostCounts(current);
+    void syncWakeLock(current);
   }
 
   function serveFileRequest(current, peer, fileId) {
@@ -203,7 +439,9 @@ export function createFilesUi({
     row.append(filename, recipient, meter, detail);
     get('upload-rates').append(row);
     current.fileUploads.set(peer, { fileId, row, detail, meter, sampleTime: performance.now(), sampleBytes: 0 });
-    void transfer.offer(blob, { id: fileId, expireOffer: true });
+    updateHostCounts(current);
+    void syncWakeLock(current);
+    void transfer.offer(blob, { id: fileId, ...(source.fp && { fp: source.fp }), expireOffer: true });
   }
 
   function finishFile(current, peer, direction, message, { blob, writer, fileId, integrity } = {}) {
@@ -224,14 +462,25 @@ export function createFilesUi({
     }
     if (!blob || !integrity?.verified) {
       discardSource({ writer });
-      failFilePull(current, peer, blob ? 'File verification failed.' : message);
+      failFilePull(current, peer, pull.paused ? 'Paused' : (blob ? 'File verification failed.' : message));
       return;
     }
     const file = releaseFilePull(current, peer);
+    deletePausedEntry(current, findPausedTransfer(current, file), { discard: false });
+    const elapsedSec = file.transferStats?.startedAt
+      ? Math.max(0.1, (performance.now() - file.transferStats.startedAt) / 1000)
+      : 0;
+    const startBytes = file.transferStats?.startBytes || 0;
+    const sessionBytes = Math.max(0, file.size - startBytes);
+    const avgRate = elapsedSec > 0 && sessionBytes > 0 ? sessionBytes / elapsedSec : 0;
+    file.transferStats = undefined;
     const save = file.intent === 'download';
     file.intent = undefined;
     file.error = '';
-    const source = { blob, writer };
+    file.completedSummary = avgRate > 0 && sessionBytes >= 1024 * 1024
+      ? `${save ? 'Saved' : 'Received'} in ${elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m ${Math.round(elapsedSec % 60)}s` : `${elapsedSec.toFixed(1)}s`} · ${formatSize(avgRate)}/s`
+      : '';
+    const source = { blob, writer, ...(file.fp && { fp: file.fp }) };
     current.fileSources.set(file.fileId, source);
     if (current.fileTools.isImagePreview(file.mimeType, file.size)) {
       const image = node('img', 'relay-chat-image');
@@ -325,8 +574,13 @@ export function createFilesUi({
     download.innerHTML = downloadIcon;
     download.setAttribute('aria-label', `Download ${name}`);
     download.title = `Download ${name}`;
+    const pause = button('Pause');
+    pause.hidden = true;
     const cancel = button('Cancel');
     cancel.hidden = true;
+    const actions = node('div', 'relay-chat-file-actions');
+    actions.hidden = true;
+    actions.append(pause, cancel);
     const header = node('div', 'relay-chat-file-row');
     const icon = node('span', 'relay-chat-file-icon');
     icon.innerHTML = fileIcon;
@@ -341,8 +595,8 @@ export function createFilesUi({
       info.append(node('p', 'relay-chat-file-warning', senderVerified ? 'Archive or executable file.' : 'Archive or executable from an unverified sender.'));
     }
     header.append(icon, info, download);
-    body.append(header, detail, meter, cancel);
-    const file = { ...offer, directPeer, batch, body, detail, meter, download, cancel, sources: new Set([senderId]) };
+    body.append(header, detail, meter, actions);
+    const file = { ...offer, directPeer, batch, body, detail, meter, download, pause, cancel, actions, sources: new Set([senderId]) };
     current.files.set(fileId, file);
     if (batch) {
       batch.list.append(body);
@@ -368,13 +622,35 @@ export function createFilesUi({
         startFilePulls(current);
       }
     });
-    cancel.addEventListener('click', () => {
+    pause.addEventListener('click', () => {
       const pull = current.filePulls.get(file.source);
       const transfer = current.transport?.transfer(file.source, 'receive');
-      if (getActive() !== current || !pull || !transfer?.canCancel) return;
-      pull.cancelled = true;
+      if (getActive() !== current || !pull || !transfer?.canPause) return;
+      pull.paused = true;
+      pause.hidden = true;
       cancel.hidden = true;
-      void transfer.cancel();
+      actions.hidden = true;
+      void transfer.pause();
+    });
+    cancel.addEventListener('click', () => {
+      if (getActive() !== current) return;
+      const pull = current.filePulls.get(file.source);
+      if (pull) {
+        const transfer = current.transport?.transfer(file.source, 'receive');
+        if (!transfer?.canCancel) return;
+        pull.cancelled = true;
+        pause.hidden = true;
+        cancel.hidden = true;
+        actions.hidden = true;
+        void transfer.cancel();
+        return;
+      }
+      const paused = file.pausedState || findPausedTransfer(current, file);
+      if (paused) {
+        deletePausedEntry(current, paused, { discard: true });
+        file.error = '';
+        paintFile(current, file);
+      }
     });
     paintFile(current, file);
     if (!batch || batch.files.length === 1) append(current, row, conversation);
@@ -406,6 +682,7 @@ export function createFilesUi({
           name: packet.name, size: packet.size, mimeType: packet.mimeType.toLowerCase(), senderId: peer
         };
       }
+      if (typeof packet.fp === 'string' && fileIdPattern.test(packet.fp)) offer.fp = packet.fp;
       if (typeof packet.batchId === 'string' && fileIdPattern.test(packet.batchId) &&
           Number.isSafeInteger(packet.batchSize) && packet.batchSize > 1) {
         offer.batchId = packet.batchId;
@@ -435,7 +712,7 @@ export function createFilesUi({
   }
 
   get('attach').addEventListener('click', () => get('file').click(), { signal });
-  get('file').addEventListener('change', event => {
+  get('file').addEventListener('change', async event => {
     const files = Array.from(event.target.files);
     event.target.value = '';
     const current = getActive();
@@ -449,10 +726,14 @@ export function createFilesUi({
     } : {};
     if (target && !current.direct) current.directChats.add(target);
     for (const file of files) {
+      const fp = await current.fileTools?.fileFingerprint?.(file).catch(() => '');
+      if (getActive() !== current || !current.transport || !current.peers.size ||
+          (current.direct && !target) || (target && !current.peers.has(target))) return;
       const fileId = crypto.randomUUID().replaceAll('-', '');
       const offer = {
         type: 'file-offer',
         fileId,
+        ...(fp && { fp }),
         ...batch,
         ...(target ? { to: target } : { channelId: conversation.slice(5) }),
         name: file.name.slice(0, 255),
@@ -460,7 +741,7 @@ export function createFilesUi({
         mimeType: file.type.slice(0, 127),
         senderId: current.transport.id
       };
-      current.fileSources.set(fileId, { blob: file, own: true, ...(target && { peerId: target }) });
+      current.fileSources.set(fileId, { blob: file, own: true, ...(fp && { fp }), ...(target && { peerId: target }) });
       fileCard(current, { ...offer, conversation });
       broadcast(current, offer, target);
     }
@@ -471,10 +752,14 @@ export function createFilesUi({
     paintFile,
     startFilePulls,
     releaseFilePull,
+    pauseFilePull,
     failFilePull,
     acceptFilePull,
     removeUpload,
     finishFile,
-    handleFilePacket
+    handleFilePacket,
+    updateHostCounts,
+    clearPausedTransfers,
+    syncWakeLock
   };
 }

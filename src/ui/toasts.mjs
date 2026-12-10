@@ -21,11 +21,12 @@ export function createToasts({ get, getActive }) {
   let connectToastTimer;
   let toastSequence = 0;
 
-  function dismissToast(id) {
+  function dismissToast(id, { userDismissed = false } = {}) {
     const entry = activeToasts.get(id);
     if (!entry) return;
     clearTimeout(entry.timer);
     activeToasts.delete(id);
+    if (userDismissed) entry.onDismiss?.();
     const { element } = entry;
     if (!element.isConnected) return;
     element.dataset.closing = 'true';
@@ -49,12 +50,38 @@ export function createToasts({ get, getActive }) {
     }, 260);
   }
 
-  function clearToasts() {
+  function clearToasts({ includePersistent = false } = {}) {
     clearConnectTimer();
-    for (const id of [...activeToasts.keys()]) dismissToast(id);
+    for (const [id, entry] of [...activeToasts.entries()]) {
+      if (includePersistent || !entry.persistent) dismissToast(id);
+    }
   }
 
-  function pushToast(message, { id, tone = 'info', duration } = {}) {
+  function configureAction(entry, actionLabel, onAction, actionDisabled) {
+    entry.onAction = onAction;
+    if (!actionLabel || !onAction) {
+      entry.action.hidden = true;
+      entry.action.disabled = false;
+      entry.action.textContent = '';
+      entry.element.dataset.hasAction = 'false';
+      return;
+    }
+    entry.action.hidden = false;
+    entry.action.disabled = Boolean(actionDisabled);
+    entry.action.textContent = actionLabel;
+    entry.element.dataset.hasAction = 'true';
+  }
+
+  function pushToast(message, {
+    id,
+    tone = 'info',
+    duration,
+    actionLabel = '',
+    onAction,
+    actionDisabled = false,
+    onDismiss,
+    persistent = false
+  } = {}) {
     if (!message) {
       if (id) dismissToast(id);
       return;
@@ -64,15 +91,19 @@ export function createToasts({ get, getActive }) {
     const life = duration ?? (tone === 'loading' ? 0 : tone === 'warning' || tone === 'error' ? 5500 : 3200);
     if (existing) {
       clearTimeout(existing.timer);
+      existing.persistent = Boolean(persistent);
+      existing.onDismiss = onDismiss;
       existing.element.dataset.tone = tone;
       existing.element.setAttribute('role', tone === 'warning' || tone === 'error' ? 'alert' : 'status');
       existing.icon.innerHTML = toastVisual(tone);
       existing.text.textContent = message;
-      if (life > 0) existing.timer = setTimeout(() => dismissToast(key), life);
+      configureAction(existing, actionLabel, onAction, actionDisabled);
+      existing.timer = life > 0 ? setTimeout(() => dismissToast(key), life) : undefined;
       return;
     }
     while (activeToasts.size >= 3) {
-      const oldest = [...activeToasts.entries()].find(([, item]) => item.element.dataset.tone !== 'loading')?.[0]
+      const oldest = [...activeToasts.entries()].find(([, item]) => !item.persistent && item.element.dataset.tone !== 'loading')?.[0]
+        ?? [...activeToasts.entries()].find(([, item]) => !item.persistent)?.[0]
         ?? activeToasts.keys().next().value;
       dismissToast(oldest);
     }
@@ -83,18 +114,26 @@ export function createToasts({ get, getActive }) {
     const icon = node('span', 'relay-chat-toast-icon');
     icon.innerHTML = toastVisual(tone);
     const text = node('span', 'relay-chat-toast-message', message);
+    const actions = node('div', 'relay-chat-toast-actions');
+    const action = button('');
+    action.className = 'relay-chat-button relay-chat-primary relay-chat-toast-action';
+    action.hidden = true;
     const close = button('');
     close.className = 'relay-chat-toast-close';
     close.innerHTML = closeIcon;
     close.setAttribute('aria-label', 'Dismiss notification');
-    close.addEventListener('click', () => dismissToast(key));
-    element.append(icon, text, close);
+    close.addEventListener('click', () => dismissToast(key, { userDismissed: true }));
+    actions.append(action, close);
+    element.append(icon, text, actions);
     get('toasts').append(element);
     requestAnimationFrame(() => {
       if (activeToasts.get(key)?.element === element) element.dataset.open = 'true';
     });
     const timer = life > 0 ? setTimeout(() => dismissToast(key), life) : undefined;
-    activeToasts.set(key, { element, icon, text, timer });
+    const entry = { element, icon, text, action, timer, persistent: Boolean(persistent), onAction, onDismiss };
+    action.addEventListener('click', () => entry.onAction?.());
+    configureAction(entry, actionLabel, onAction, actionDisabled);
+    activeToasts.set(key, entry);
   }
 
   function report(message, tone) {

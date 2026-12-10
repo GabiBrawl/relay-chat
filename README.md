@@ -32,6 +32,12 @@ This prototype has not undergone independent security review. It does not concea
 
 Run `python -m http.server 8000 --bind 127.0.0.1` from the repository root and open http://127.0.0.1:8000/. Use HTTPS or localhost for browser media and secure-context APIs.
 
+Run `node --test tests/*.test.mjs` to run the test suite. When modifying cached app files (`index.html`, `style.css`, `app.js`, `*.mjs`, or `lib/`), run `node scripts/sync-sw.mjs` (or `--bump-query <tag>` to rotate `?v=` query strings as well) so `sw.js` picks up the new version hash.
+
+## Service worker & updates
+
+[sw.js](sw.js) precaches the app shell and ES modules atomically per version (`APP_VERSION`), checks for updates with `updateViaCache: 'none'`, and waits to activate until the user clicks **Refresh** in the update notification so active chats and module imports are never mixed across deploys.
+
 ## Deploy
 
 GitHub Pages publishes the root of `main`. The custom domain is set in `CNAME`, and the DNS record for `chat.gabibrawl.dev` points to `gabibrawl.github.io`.

@@ -1100,7 +1100,18 @@ body {
   border-top: 1px solid var(--chat-stroke);
 }
 
-.relay-chat-file > .relay-chat-button { justify-self: start; }
+.relay-chat-file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.relay-chat-file-actions[hidden] {
+  display: none;
+}
+
+.relay-chat-file > .relay-chat-button,
+.relay-chat-file-actions > .relay-chat-button { justify-self: start; }
 
 .relay-chat-file progress {
   width: 100%;
@@ -1823,6 +1834,20 @@ body:has(.relay-chat-scanner[open]) {
 .relay-chat-toast-message {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.relay-chat-toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.relay-chat .relay-chat-toast-action {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: .8125rem;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 
 .relay-chat .relay-chat-toast-close {
