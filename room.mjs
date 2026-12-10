@@ -1,19 +1,11 @@
 import { joinRoom } from './lib/nostr.bundle.mjs';
 import { createTransfer } from './lib/transfer.mjs';
+import { authenticateIdentity, extractDtlsFingerprints } from './src/crypto/auth.mjs?v=trusted-room-sessions-3';
+export { extractDtlsFingerprints } from './src/crypto/auth.mjs?v=trusted-room-sessions-3';
 
 export const roomLimit = 8;
 const fileBufferLimit = 1024 * 1024;
 const fileBufferThreshold = fileBufferLimit / 2;
-
-export function extractDtlsFingerprints(sdp) {
-  if (!sdp || typeof sdp !== 'string') return [];
-  const fingerprints = new Set();
-  for (const match of sdp.matchAll(/^a=fingerprint:([^\r\n]+)$/gm)) {
-    const value = match[1]?.trim().toLowerCase();
-    if (value) fingerprints.add(value);
-  }
-  return [...fingerprints].sort();
-}
 
 export async function derivePeerVerification(roomCode, selfId, localDtls, peerId, remoteDtls) {
   if (!selfId || !peerId || !localDtls.length || !remoteDtls.length || !globalThis.crypto?.subtle) return null;
@@ -55,8 +47,8 @@ async function sendChunk(channel, data, signal) {
   channel.send(data);
 }
 
-export async function connectChat({ code, password, direct = false, callbacks }) {
-  const protection = password ? await import('./lib/password-session.mjs') : null;
+export async function connectChat({ code, password, direct = false, identity, expectedDevice, callbacks }) {
+  const protection = password ? await import('./lib/password-session.mjs?v=trusted-room-sessions-3') : null;
   const passwordSession = await protection?.preparePasswordSession(code, password);
   const mediaTools = passwordSession ? await import('./lib/sealed-media.mjs') : null;
   const room = joinRoom({
@@ -94,9 +86,12 @@ export async function connectChat({ code, password, direct = false, callbacks })
     if (peer.ready) callbacks.leave(id);
   }
 
-  action?.onMessage((packet, { peerId }) => {
-    if (peers.get(peerId)?.ready) callbacks.message(peerId, packet);
-  });
+  function receivePacket(peerId, packet) {
+    const peer = peers.get(peerId);
+    if (peer?.ready) callbacks.message(peerId, packet);
+    else if (peer?.pending.length < 32) peer.pending.push(packet);
+  }
+  action?.onMessage((packet, { peerId }) => receivePacket(peerId, packet));
   room.onPeerStream((stream, { peerId, metadata }) => {
     const peer = peers.get(peerId);
     if (!peer?.ready || (passwordSession && !peer.media?.(stream))) return;
@@ -112,35 +107,46 @@ export async function connectChat({ code, password, direct = false, callbacks })
     if (closed || peers.has(peerId)) return;
     const connection = room.getPeers()[peerId]?.connection;
     if (!connection) return;
-    const peer = { events: new AbortController(), files: new Map() };
+    const peer = { events: new AbortController(), files: new Map(), pending: [] };
     peers.set(peerId, peer);
-    if (!passwordSession) activatePeer(peerId, connection, peer);
+    function rejectPeer(error) {
+      if (peer.events.signal.aborted) return;
+      removePeer(peerId);
+      connection.close();
+      if (error) callbacks.error(error);
+    }
+    const authenticated = authenticateIdentity(connection, code, identity, peer.events.signal, expectedDevice);
+    void authenticated.catch(() => rejectPeer('identity-auth-failed'));
+    if (!passwordSession) {
+      void authenticated.then(peerIdentity => {
+        if (!peer.events.signal.aborted) activatePeer(peerId, connection, peer, peerIdentity);
+      }).catch(() => rejectPeer('identity-auth-failed'));
+    }
     else {
-      function rejectPeer(authenticated) {
-        removePeer(peerId);
-        connection.close();
-        if (!authenticated) callbacks.error('password-auth-failed');
-      }
       try {
         const channel = connection.createDataChannel('relay-chat-sealed-v1', { negotiated: true, id: 66 });
         channel.binaryType = 'arraybuffer';
         channel.bufferedAmountLowThreshold = fileBufferThreshold;
         peer.control = channel;
         passwordSession.connect(channel, self.peerId, peerId, peer.events.signal, async session => {
+          const peerIdentity = await authenticated;
+          if (peer.events.signal.aborted) return;
           peer.sealed = session;
           if (mediaWorker) peer.media = await mediaTools.installSealedMedia(connection, mediaWorker, session, peer.events.signal);
-          if (!peer.events.signal.aborted) activatePeer(peerId, connection, peer);
-        }, packet => callbacks.message(peerId, packet), rejectPeer,
+          if (!peer.events.signal.aborted) activatePeer(peerId, connection, peer, peerIdentity);
+        }, packet => receivePacket(peerId, packet), (verified, reason) => rejectPeer(verified ? null :
+          reason === 'handshake' ? 'password-auth-failed' : 'peer-connect-failed'),
         data => sendChunk(channel, data, peer.events.signal));
       } catch {
-        rejectPeer(false);
+        rejectPeer('password-auth-failed');
       }
     }
   }, { replay: true });
 
-  function activatePeer(peerId, connection, peer) {
+  function activatePeer(peerId, connection, peer, identity) {
     peer.ready = true;
-    callbacks.join(peerId);
+    callbacks.join(peerId, identity);
+    for (const packet of peer.pending.splice(0)) callbacks.message(peerId, packet);
     function bindFiles(direction, id) {
       const messageSize = connection.sctp?.maxMessageSize;
       if (peer.sealed && messageSize > 0 && messageSize <= protection.sealedFileOverhead) {
@@ -212,6 +218,7 @@ export async function connectChat({ code, password, direct = false, callbacks })
   room.onError(({ code: error }) => callbacks.error(error));
 
   function addMedia(stream, target, metadata) {
+    if (!peers.get(target)?.ready) return Promise.reject(new Error('Device authentication is incomplete.'));
     if (passwordSession && !peers.get(target)?.media) return Promise.reject(new Error('Protected media is unavailable.'));
     return room.addStream(stream, { target, metadata });
   }
@@ -219,13 +226,14 @@ export async function connectChat({ code, password, direct = false, callbacks })
   return {
     id: self.peerId,
     async send(packet, target) {
-      if (action) return action.send(packet, target ? { target } : {});
       if (target) {
         const peer = peers.get(target);
-        if (!peer?.ready) throw new Error('Peer has not confirmed the password.');
-        return peer.sealed.send(packet);
+        if (!peer?.ready) throw new Error('Device authentication is incomplete.');
+        return action ? action.send(packet, { target }) : peer.sealed.send(packet);
       }
-      await Promise.all([...peers.values()].filter(peer => peer.ready).map(peer => peer.sealed.send(packet)));
+      const recipients = [...peers].filter(([, peer]) => peer.ready);
+      if (action && recipients.length) return action.send(packet, { target: recipients.map(([id]) => id) });
+      if (!action) await Promise.all(recipients.map(([, peer]) => peer.sealed.send(packet)));
     },
     mediaAvailable: !passwordSession || Boolean(mediaWorker),
     addAudio: (stream, target, call) => addMedia(stream, target, { call }),

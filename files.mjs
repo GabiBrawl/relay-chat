@@ -205,15 +205,17 @@ async function browserStage() {
   }
 }
 
-export async function receiveDestination(size, { preview = false } = {}) {
+export async function receiveDestination(size, { preview = false, memoryOnly = false } = {}) {
   if (preview) return null;
-  if (typeof navigator.storage?.getDirectory === 'function') {
+  if (!memoryOnly && typeof navigator.storage?.getDirectory === 'function') {
     try { return await browserStage(); } catch (error) {
       if (size > memoryLimit && error.name === 'QuotaExceededError') {
         throw new Error('Browser storage is full.');
       }
     }
   }
-  if (size > memoryLimit) throw new Error('This file needs disk-backed browser storage. Try Save to disk or another browser.');
+  if (size > memoryLimit) throw new Error(memoryOnly
+    ? 'This file exceeds the guest session memory limit.'
+    : 'This file needs disk-backed browser storage. Try Save to disk or another browser.');
   return null;
 }

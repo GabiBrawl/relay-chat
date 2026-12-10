@@ -4,6 +4,22 @@
 
 Public Nostr relays help peers connect. Messages, files, and voice travel directly between devices over WebRTC. Peers can see each other's IP addresses. Messages stay in the open tab, with optional history sharing for newcomers.
 
+## Device identity
+
+Relay Chat starts anonymously with a fresh identity in memory. Open **Identity & backup** and choose **Create identity with a passkey** to save an identity for future chats. **Keep identity on this device** keeps the current identity on this browser. Messages and drafts stay in the current tab. **Forget this device** removes the saved identity and trusted devices after confirmation.
+
+Invite links and QR pairing use the same flow. Before the room accepts messages or file transfers, the devices sign fresh challenges bound to that room and their WebRTC connections. The Device ID identifies the key that signed the challenge. Compare the verification codes before trusting a device you haven’t verified. Both devices need an identity-capable build.
+
+Compare the codes in a peer's verification panel, then choose **Verify and save**. If you scanned their verification code, choose **Save to Trusted devices**. After you both save each other and unlock your identities, use **Trusted devices** on the home screen. Tap **Chat** next to their name. They can accept with **Join chat** from the same list. Both people need Relay Chat open on the home screen with their identities unlocked. The list shows incoming requests even if the pop-up is dismissed. When you accept, the devices use a new room code and a random 256-bit password sent over the authenticated WebRTC pairing channel. Restoring an identity keeps the same Device ID, so other devices can still recognize it.
+
+**Recent rooms** keeps up to eight regular rooms and invite-link chats. Guest history stays in the current tab. A saved identity keeps its recent rooms in this browser. Reopening a protected room asks for its password. Trusted-device chats start fresh from **Trusted devices**.
+
+Choose **Restore an identity** to open the passkey prompt on the same Relay Chat address. This requires WebAuthn PRF support and a provider that syncs its PRF secret. **Recovery words** reveals the 12 English BIP-39 words that recreate the exact same keys and Device ID. Dismiss the passkey prompt to enter those words. Anyone with the words can act as that identity.
+
+To carry over trusted devices too, copy or download an **Encrypted backup**. On the other browser, dismiss the passkey prompt to paste the backup or choose the file, then unlock it with the original passkey on the same Relay Chat address.
+
+The static site serves the bundled identity module. Its source is `src/crypto/identity.ts`. Build it with esbuild 0.25.12 in browser ESM mode using the dependency versions in [IDENTITY-LICENSES.txt](lib/IDENTITY-LICENSES.txt).
+
 ## Password encryption prototype
 
 On this branch, create a room or direct chat with a password to use the prototype. Both participants need this build. Share the password separately from the invite, through a trusted channel. The **Add a password** flow sends connected participants the new session code and prompts them to enter the password themselves.
