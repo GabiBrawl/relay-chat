@@ -1,6 +1,6 @@
 import { joinRoom } from './lib/nostr.bundle.mjs?v=sw-1';
 import { authenticateIdentity } from './src/crypto/auth.mjs?v=sw-1';
-import { observePairingProgress } from './lib/pairing-progress.mjs?v=sw-1';
+import { observePairingProgress, pairingStatus } from './lib/pairing-progress.mjs?v=sw-1';
 
 const prefix = 'relay-chat-pair:';
 const codePattern = /^[a-f0-9]{32}$/;
@@ -25,7 +25,7 @@ function pairingLinkUrl(token) {
   return url.href;
 }
 
-export function drawCode(canvas, value) {
+function createCodeRenderer(canvas, value) {
   const qr = window.qrcodegen.QrCode.encodeText(value, window.qrcodegen.QrCode.Ecc.LOW);
   const scale = 5;
   canvas.width = canvas.height = (qr.size + 8) * scale;
@@ -33,20 +33,203 @@ export function drawCode(canvas, value) {
   const light = styles.getPropertyValue('--chat-ink').trim() || styles.getPropertyValue('--primary').trim() || '#e8e4d9';
   const dark = styles.getPropertyValue('--chat-surface').trim() || styles.getPropertyValue('--background').trim() || '#0a0a0a';
   const context = canvas.getContext('2d');
-  context.fillStyle = light;
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = dark;
+  const modules = [];
   for (let y = 0; y < qr.size; y += 1) {
     for (let x = 0; x < qr.size; x += 1) {
-      if (qr.getModule(x, y)) context.fillRect((x + 4) * scale, (y + 4) * scale, scale, scale);
+      if (qr.getModule(x, y)) modules.push({ x: (x + 4) * scale, y: (y + 4) * scale });
     }
   }
+  function draw() {
+    context.fillStyle = light;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = dark;
+    for (const { x, y } of modules) context.fillRect(x, y, scale, scale);
+  }
+  return { draw, context, modules, scale, light, dark };
+}
+
+export function drawCode(canvas, value) {
+  const { draw } = createCodeRenderer(canvas, value);
+  draw();
+}
+
+function samplePath(points) {
+  let length = 0;
+  const segments = points.slice(1).map(([x, y], index) => {
+    const [startX, startY] = points[index];
+    const dx = x - startX;
+    const dy = y - startY;
+    const distance = Math.hypot(dx, dy);
+    const segment = { x: startX, y: startY, dx, dy, start: length, distance };
+    length += distance;
+    return segment;
+  });
+  return fraction => {
+    const position = fraction * length;
+    const { x, y, dx, dy, start, distance } = segments.find(segment => position < segment.start + segment.distance);
+    const progress = (position - start) / distance;
+    return { x: x + dx * progress, y: y + dy * progress };
+  };
+}
+
+function ease(progress) {
+  const time = Math.max(0, Math.min(1, progress));
+  return time * time * (3 - 2 * time);
+}
+
+const pairingAnimationDuration = { failed: 1000, received: 640 };
+
+function createPairingAnimator(canvas, { context, modules, scale, light, dark }) {
+  const size = canvas.width;
+  const half = scale / 2;
+  const shield = samplePath([
+    [0.50, 0.17], [0.76, 0.28], [0.74, 0.54], [0.69, 0.66],
+    [0.61, 0.75], [0.50, 0.83], [0.39, 0.75], [0.31, 0.66],
+    [0.26, 0.54], [0.24, 0.28], [0.50, 0.17]
+  ]);
+  const check = samplePath([[0.28, 0.51], [0.43, 0.67], [0.73, 0.34]]);
+  const link = samplePath([
+    [0.45, 0.38], [0.27, 0.38], [0.21, 0.41], [0.18, 0.47],
+    [0.18, 0.53], [0.21, 0.59], [0.27, 0.62], [0.45, 0.62]
+  ]);
+  const slash = samplePath([[0.275, 0.175], [0.725, 0.825]]);
+  const particles = modules.map(({ x, y }, index) => {
+    const side = index % 2 === 0 ? -1 : 1;
+    const slot = Math.floor(index / 2);
+    const tilt = side * 0.46;
+    const fraction = (slot * 0.618034) % 1;
+    const scatter = ((index * 0.754878) % 1) - 0.5;
+    const broken = link(fraction);
+    const linkX = (broken.x - 0.5) * -side;
+    const linkY = broken.y - 0.5;
+    const grid = { x: x + half, y: y + half, square: scale };
+    return {
+      grid,
+      from: { ...grid },
+      position: { ...grid },
+      side,
+      delay: (index * 0.414214) % 1,
+      angle: fraction * Math.PI * 2,
+      radius: 0.985 + scatter * 0.25,
+      cosTilt: Math.cos(tilt),
+      sinTilt: Math.sin(tilt),
+      shield: shield((index * 0.618034) % 1),
+      check: check((index * 0.618034) % 1),
+      broken: {
+        x: 0.5 + linkX * 0.82 + linkY * 0.57,
+        y: 0.5 - linkX * 0.57 + linkY * 0.82
+      },
+      slash: index % 5 === 0 ? slash((index * 0.618034) % 1) : null,
+      scatter
+    };
+  });
+
+  function begin() {
+    for (const { from, position } of particles) Object.assign(from, position);
+  }
+
+  function draw(phase, elapsed) {
+    context.fillStyle = light;
+    context.fillRect(0, 0, size, size);
+    context.fillStyle = dark;
+    const returning = phase === 'failed' ? ease((elapsed - 670) / 330) : 0;
+    const assembling = phase === 'connecting' ? 1000 : 360;
+    for (const particle of particles) {
+      const { grid, from, position, side, delay, scatter } = particle;
+      const blend = ease((elapsed - delay * 160) / assembling);
+      let x, y, square;
+      if (phase === 'connecting') {
+        const { angle, radius, cosTilt, sinTilt } = particle;
+        const spin = angle + side * elapsed / 1300 * Math.PI;
+        const orbitX = Math.cos(spin) * 0.24 * radius;
+        const orbitY = Math.sin(spin) * 0.27 * radius;
+        x = 0.5 + side * 0.115 + orbitX * cosTilt - orbitY * sinTilt;
+        y = 0.5 + orbitX * sinTilt + orbitY * cosTilt;
+        square = scale * 0.68;
+      } else if (phase === 'verifying') {
+        ({ x, y } = particle.shield);
+        const sweep = (1 + Math.cos((y - elapsed / 1150) * Math.PI * 2)) / 2;
+        x += scatter * 0.07;
+        y += (delay - 0.5) * 0.055;
+        square = scale * (0.44 + 0.42 * sweep);
+      } else if (phase === 'received') {
+        ({ x, y } = particle.check);
+        x += scatter * 0.098;
+        y += (delay - 0.5) * 0.088;
+        square = scale * 0.72;
+      } else if (particle.slash) {
+        ({ x, y } = particle.slash);
+        x += scatter * 0.028;
+        y -= scatter * 0.028;
+        square = scale * 0.84;
+      } else {
+        ({ x, y } = particle.broken);
+        const pull = ease(elapsed / 520);
+        x += side * 0.05 * pull + scatter * 0.055;
+        y -= side * 0.04 * pull - (delay - 0.5) * 0.05;
+        square = scale * 0.72;
+      }
+      const arc = Math.sin(Math.PI * blend) * size * 0.09 * side;
+      const nextX = from.x + (x * size - from.x) * blend;
+      const nextY = from.y + (y * size - from.y) * blend + arc;
+      const nextSquare = from.square + (square - from.square) * blend;
+      position.x = nextX + (grid.x - nextX) * returning;
+      position.y = nextY + (grid.y - nextY) * returning;
+      position.square = nextSquare + (scale - nextSquare) * returning;
+      context.fillRect(position.x - position.square / 2, position.y - position.square / 2, position.square, position.square);
+    }
+  }
+
+  return { begin, draw };
 }
 
 export function newPairingCode(canvas) {
   const token = crypto.randomUUID().replaceAll('-', '');
-  drawCode(canvas, pairingLinkUrl(token));
-  return token;
+  const renderer = createCodeRenderer(canvas, pairingLinkUrl(token));
+  const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let animator;
+  let phase;
+  let frame;
+  let started;
+  renderer.draw();
+
+  function stopAnimation() {
+    if (frame === undefined) return;
+    cancelAnimationFrame(frame);
+    frame = undefined;
+    phase = undefined;
+    animator = undefined;
+    canvas.removeAttribute('data-animating');
+    renderer.draw();
+  }
+
+  function animate(now) {
+    const elapsed = Math.max(0, now - started);
+    if (motion.matches || (phase === 'failed' && elapsed >= pairingAnimationDuration.failed)) {
+      stopAnimation();
+      return;
+    }
+    animator.draw(phase, elapsed);
+    frame = requestAnimationFrame(animate);
+  }
+
+  function setAnimation(nextPhase) {
+    if (phase === nextPhase || motion.matches || document.hidden) return;
+    animator ??= createPairingAnimator(canvas, renderer);
+    animator.begin();
+    phase = nextPhase;
+    started = performance.now();
+    canvas.setAttribute('data-animating', '');
+    frame ??= requestAnimationFrame(animate);
+  }
+
+  function remainingSuccessTime() {
+    return phase !== 'received' || motion.matches || document.hidden
+      ? 0
+      : Math.max(0, started + pairingAnimationDuration.received - performance.now());
+  }
+
+  return { token, setAnimation, stopAnimation, remainingSuccessTime };
 }
 
 export function readPairingCode(value, { allowBare = true } = {}) {
@@ -71,8 +254,11 @@ export function readPairingCode(value, { allowBare = true } = {}) {
 function pairingLink(token, signal, getIdentity, setup, timeout = 45000, trusted, onStatus) {
   if (signal.aborted) return Promise.reject(signal.reason);
   const lifetime = new AbortController();
-  const report = message => {
-    if (!signal.aborted && !lifetime.signal.aborted) onStatus?.(message);
+  let lastPhase;
+  const report = phase => {
+    if (!onStatus || signal.aborted || lifetime.signal.aborted || phase === lastPhase) return;
+    lastPhase = phase;
+    onStatus(pairingStatus[phase], phase);
   };
   const room = joinRoom({
     appId: trusted ? 'gabibrawl-relay-chat-trusted-v2' : 'gabibrawl-relay-chat-pair-v1',
@@ -82,6 +268,13 @@ function pairingLink(token, signal, getIdentity, setup, timeout = 45000, trusted
       constructor(config) {
         super(config);
         observePairingProgress(this, lifetime.signal, report);
+      }
+
+      setRemoteDescription(description) {
+        if (description?.type === 'offer' || description?.type === 'answer') {
+          report('connecting');
+        }
+        return super.setRemoteDescription(description);
       }
     } } : {})
   }, token);
@@ -112,6 +305,7 @@ function pairingLink(token, signal, getIdentity, setup, timeout = 45000, trusted
     room.onPeerJoin(({ peerId }) => {
       const connection = room.getPeers()[peerId]?.connection;
       if (!connection || peers.get(peerId)?.connection === connection) return;
+      report('verifying');
       peerConnectionFailed = false;
       peers.get(peerId)?.controller.abort();
       const controller = new AbortController();
@@ -148,7 +342,7 @@ function pairingLink(token, signal, getIdentity, setup, timeout = 45000, trusted
       if (code === 'relay-failed' || code === 'room-full') finish(new Error('Could not reach this pairing device.'));
       if (code === 'peer-connect-failed') {
         peerConnectionFailed = true;
-        report('Device found, but the connection failed. Waiting for another attempt…');
+        report('failed');
       }
     });
   }).finally(() => {

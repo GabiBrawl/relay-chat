@@ -86,6 +86,13 @@ export function createLobbyPairing({
     get('pair-copy').textContent = 'Copy';
   }
 
+  function showPairStatus(message) {
+    clearInterval(pairClock);
+    pairClock = undefined;
+    get('pair-expiry').hidden = true;
+    get('pair-status').textContent = message;
+  }
+
   function showLobby(invited, needsPassword = false, directMode = false) {
     directInvite = invited;
     if (invited) closePairing();
@@ -105,8 +112,7 @@ export function createLobbyPairing({
     const controller = new AbortController();
     pairController = controller;
     get('pair-panel').hidden = false;
-    get('pair-status').textContent = 'Preparing pairing code…';
-    get('pair-expiry').textContent = '';
+    showPairStatus('Preparing pairing code…');
     get('pair-token').value = '';
     get('pair-preview').hidden = true;
     get('pair-preview').removeAttribute('data-expired');
@@ -114,11 +120,13 @@ export function createLobbyPairing({
     try {
       const { newPairingCode, pairingLifetime, receiveRoomInvite } = await import(pairingUrl);
       if (controller.signal.aborted || getActive()) return;
-      const token = newPairingCode(get('pair-qr'));
+      const { token, setAnimation, stopAnimation, remainingSuccessTime } = newPairingCode(get('pair-qr'));
+      controller.signal.addEventListener('abort', stopAnimation, { once: true });
       get('pair-token').value = pairingPrefix + token;
       get('pair-preview').hidden = false;
       get('pair-copy').disabled = false;
-      get('pair-status').textContent = 'Waiting for a phone to scan or enter this code…';
+      get('pair-status').textContent = '';
+      get('pair-expiry').hidden = false;
       const deadline = Date.now() + pairingLifetime;
       const updateClock = () => {
         const left = deadline - Date.now();
@@ -136,11 +144,18 @@ export function createLobbyPairing({
       };
       let choice;
       const invitation = await receiveRoomInvite(token, controller.signal, deviceLabel, validateInvite, () =>
-        (choice ||= identityChoice()).identity, message => {
-          if (!controller.signal.aborted && !getActive()) get('pair-status').textContent = message;
+        (choice ||= identityChoice()).identity, (message, phase) => {
+          if (controller.signal.aborted || getActive()) return;
+          setAnimation(phase);
+          showPairStatus(message);
         });
       if (controller.signal.aborted || getActive()) return;
-      get('pair-status').textContent = 'Invite received. Joining room…';
+      setAnimation('received');
+      showPairStatus('Invite received. Joining room…');
+      const animationTime = remainingSuccessTime();
+      if (animationTime > 0) await new Promise(resolve => setTimeout(resolve, animationTime));
+      if (controller.signal.aborted || getActive()) return;
+      stopAnimation();
       inviteField.value = invitation.url;
       passwordField.value = invitation.password;
       const { receipt } = invitation;
@@ -151,18 +166,13 @@ export function createLobbyPairing({
       if (controller.signal.aborted || getActive()) return;
       const expired = /timed out/i.test(error?.message || '');
       const cancelled = error?.code === 'cancelled';
-      const hasQr = !get('pair-preview').hidden;
       closePairing();
       get('pair-token').value = '';
       get('pair-copy').disabled = true;
-      if (hasQr) {
+      if (!get('pair-preview').hidden) {
         get('pair-preview').dataset.expired = 'true';
-        get('pair-expiry').textContent = expired ? 'Code expired' : cancelled ? 'Pairing cancelled' : 'Code unavailable';
-        get('pair-status').textContent = expired ? '' : cancelled ? 'Invitation cancelled on the phone.' : (error.message || 'Could not pair with the phone.');
-      } else {
-        get('pair-expiry').textContent = '';
-        get('pair-status').textContent = error.message || 'Could not pair with the phone.';
       }
+      showPairStatus(expired ? 'Code expired' : cancelled ? 'Invitation cancelled on the phone.' : (error.message || 'Could not pair with the phone.'));
     }
   }
 

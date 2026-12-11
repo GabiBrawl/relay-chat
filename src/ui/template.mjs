@@ -38,18 +38,20 @@ export function render() {
           <section class="relay-chat-pairing" data-chat-pair-panel aria-labelledby="relay-chat-pair-title">
             <h2 id="relay-chat-pair-title">Pairing code</h2>
             <div class="relay-chat-pair-details">
-              <div class="relay-chat-pair-qr-box" data-chat-pair-preview hidden>
-                <div class="relay-chat-pair-qr-wrap">
+              <div class="relay-chat-pair-qr-box">
+                <div class="relay-chat-pair-qr-wrap" data-chat-pair-preview hidden>
                   <canvas data-chat-pair-qr role="img" aria-label="PC pairing QR code"></canvas>
                   <button type="button" class="relay-chat-button relay-chat-icon-button relay-chat-pair-refresh" data-chat-pair-refresh aria-label="New pairing code" title="New code">${refreshIcon}</button>
                 </div>
-                <span class="relay-chat-pair-expiry" data-chat-pair-expiry></span>
+                <div class="relay-chat-pair-caption">
+                  <span data-chat-pair-expiry hidden></span>
+                  <span role="status" data-chat-pair-status></span>
+                </div>
               </div>
               <div class="relay-chat-code-row">
                 <input data-chat-pair-token readonly aria-label="Pairing code text">
                 <button type="button" class="relay-chat-button" data-chat-pair-copy disabled>Copy</button>
               </div>
-              <p role="status" data-chat-pair-status></p>
             </div>
           </section>
         </div>

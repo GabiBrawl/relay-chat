@@ -8,6 +8,9 @@ const swPath = join(rootDir, 'sw.js');
 
 const queryVersionTargets = [
   'index.html',
+  'terms.html',
+  'privacy.html',
+  'reporting.html',
   'src/ui/constants.mjs',
   'src/crypto/auth.mjs',
   'room.mjs',

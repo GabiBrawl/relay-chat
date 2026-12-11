@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { observePairingProgress } from '../lib/pairing-progress.mjs';
+import { observePairingProgress, pairingStatus } from '../lib/pairing-progress.mjs';
 
 test('pairing reports remote negotiation, failure and recovery, but not unused offers or cleanup', () => {
   const connection = Object.assign(new EventTarget(), {
@@ -8,7 +8,11 @@ test('pairing reports remote negotiation, failure and recovery, but not unused o
   });
   const controller = new AbortController();
   const messages = [];
-  observePairingProgress(connection, controller.signal, message => messages.push(message));
+  const phases = [];
+  observePairingProgress(connection, controller.signal, phase => {
+    messages.push(pairingStatus[phase]);
+    phases.push(phase);
+  });
   connection.dispatchEvent(new Event('signalingstatechange'));
   assert.deepEqual(messages, []);
 
@@ -34,4 +38,5 @@ test('pairing reports remote negotiation, failure and recovery, but not unused o
   connection.connectionState = 'failed';
   connection.dispatchEvent(new Event('connectionstatechange'));
   assert.equal(messages.length, 3);
+  assert.deepEqual(phases, ['connecting', 'failed', 'verifying']);
 });

@@ -1,4 +1,4 @@
-const APP_VERSION = 'rc-f55dccde6ca5';
+const APP_VERSION = 'rc-d2ef37b5afd8';
 const ASSET_VERSION = 'sw-1';
 const CACHE_PREFIX = 'relay-chat-';
 const CACHE_NAME = `${CACHE_PREFIX}${APP_VERSION}`;
