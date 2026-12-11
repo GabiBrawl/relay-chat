@@ -291,7 +291,7 @@ export function createRoomTransport({
           'password-auth-failed': 'Could not verify a peer’s room password. Make sure both people entered the same password.',
           'identity-auth-failed': 'Could not authenticate a device. Ask them to reconnect.',
           'relay-failed': 'Public signaling relays are unavailable. Try again in a moment.',
-          'peer-connect-failed': 'The devices found each other, but could not connect directly. If you’re using a mobile hotspot, try Wi-Fi.'
+          'peer-connect-failed': 'The devices found each other, but could not connect directly. Local-network restrictions or a firewall may be blocking the connection.'
         };
         if (errMessages[code]) toasts.pushToast(errMessages[code], { id: `connection-${code}`, tone: 'warning' });
       }

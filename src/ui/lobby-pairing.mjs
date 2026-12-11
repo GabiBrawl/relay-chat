@@ -118,7 +118,7 @@ export function createLobbyPairing({
       get('pair-token').value = pairingPrefix + token;
       get('pair-preview').hidden = false;
       get('pair-copy').disabled = false;
-      get('pair-status').textContent = '';
+      get('pair-status').textContent = 'Waiting for a phone to scan or enter this code…';
       const deadline = Date.now() + pairingLifetime;
       const updateClock = () => {
         const left = deadline - Date.now();
@@ -136,7 +136,9 @@ export function createLobbyPairing({
       };
       let choice;
       const invitation = await receiveRoomInvite(token, controller.signal, deviceLabel, validateInvite, () =>
-        (choice ||= identityChoice()).identity);
+        (choice ||= identityChoice()).identity, message => {
+          if (!controller.signal.aborted && !getActive()) get('pair-status').textContent = message;
+        });
       if (controller.signal.aborted || getActive()) return;
       get('pair-status').textContent = 'Invite received. Joining room…';
       inviteField.value = invitation.url;

@@ -1,5 +1,6 @@
 import { joinRoom } from './lib/nostr.bundle.mjs?v=sw-1';
 import { authenticateIdentity } from './src/crypto/auth.mjs?v=sw-1';
+import { observePairingProgress } from './lib/pairing-progress.mjs?v=sw-1';
 
 const prefix = 'relay-chat-pair:';
 const codePattern = /^[a-f0-9]{32}$/;
@@ -67,14 +68,23 @@ export function readPairingCode(value, { allowBare = true } = {}) {
   return codePattern.test(token) ? token : '';
 }
 
-function pairingLink(token, signal, getIdentity, setup, timeout = 45000, trusted) {
+function pairingLink(token, signal, getIdentity, setup, timeout = 45000, trusted, onStatus) {
   if (signal.aborted) return Promise.reject(signal.reason);
+  const lifetime = new AbortController();
+  const report = message => {
+    if (!signal.aborted && !lifetime.signal.aborted) onStatus?.(message);
+  };
   const room = joinRoom({
     appId: trusted ? 'gabibrawl-relay-chat-trusted-v2' : 'gabibrawl-relay-chat-pair-v1',
     password: trusted?.password || token, maxUsers: 2, identity: 'none',
-    rtcConfig: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
+    rtcConfig: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] },
+    ...(onStatus ? { rtcPolyfill: class extends RTCPeerConnection {
+      constructor(config) {
+        super(config);
+        observePairingProgress(this, lifetime.signal, report);
+      }
+    } } : {})
   }, token);
-  const lifetime = new AbortController();
   return new Promise((resolve, reject) => {
     let peerConnectionFailed = false;
     let timer;
@@ -90,7 +100,7 @@ function pairingLink(token, signal, getIdentity, setup, timeout = 45000, trusted
       if (settled) return false;
       clearTimeout(timer);
       timer = setTimeout(() => finish(trusted?.keepAlive ? null : new Error(peerConnectionFailed
-        ? 'The devices found each other, but could not connect directly. If you’re using a mobile hotspot, try Wi-Fi.'
+        ? 'The devices found each other, but could not connect directly. Local-network restrictions or a firewall may be blocking the connection.'
         : 'The pairing code timed out. Keep both devices on Relay Chat and try a fresh code.')), ms);
       return true;
     }
@@ -136,7 +146,10 @@ function pairingLink(token, signal, getIdentity, setup, timeout = 45000, trusted
     });
     room.onError(({ code }) => {
       if (code === 'relay-failed' || code === 'room-full') finish(new Error('Could not reach this pairing device.'));
-      if (code === 'peer-connect-failed') peerConnectionFailed = true;
+      if (code === 'peer-connect-failed') {
+        peerConnectionFailed = true;
+        report('Device found, but the connection failed. Waiting for another attempt…');
+      }
     });
   }).finally(() => {
     lifetime.abort();
@@ -283,7 +296,7 @@ export function openTrustedChannel(address, signal, getIdentity, timeout, { onIn
   return { done, knock };
 }
 
-export function receiveRoomInvite(token, signal, displayName, validateInvite, getIdentity) {
+export function receiveRoomInvite(token, signal, displayName, validateInvite, getIdentity, onStatus) {
   let received = false;
   return pairingLink(token, signal, getIdentity, (_room, action, finish, authenticate) => {
     action.onMessage(async (message, { peerId }) => {
@@ -308,7 +321,7 @@ export function receiveRoomInvite(token, signal, displayName, validateInvite, ge
         finish(error);
       }
     });
-  }, pairingLifetime);
+  }, pairingLifetime, undefined, onStatus);
 }
 
 export function sendRoomInvite(token, prepareInvite, signal, getIdentity) {

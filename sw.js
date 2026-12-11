@@ -1,4 +1,4 @@
-const APP_VERSION = 'rc-570360667816';
+const APP_VERSION = 'rc-f55dccde6ca5';
 const ASSET_VERSION = 'sw-1';
 const CACHE_PREFIX = 'relay-chat-';
 const CACHE_NAME = `${CACHE_PREFIX}${APP_VERSION}`;
@@ -36,6 +36,7 @@ const PRECACHE_PATHS = [
   './lib/file-archive.mjs?v=sw-1',
   './lib/identity.bundle.mjs?v=sw-1',
   './lib/nostr.bundle.mjs?v=sw-1',
+  './lib/pairing-progress.mjs?v=sw-1',
   './lib/password-session.mjs?v=sw-1',
   './lib/peer-lanes.mjs?v=sw-1',
   './lib/sealed-media-worker.mjs?v=sw-1',
