@@ -19,7 +19,8 @@ const queryVersionTargets = [
   'lib/transfer.mjs',
   'lib/storage-worker.mjs',
   'lib/password-session.mjs',
-  'lib/sealed-media.mjs'
+  'lib/sealed-media.mjs',
+  'lib/relay-fallback.mjs'
 ];
 
 function sortedFiles(dir, extension) {

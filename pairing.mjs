@@ -1,6 +1,7 @@
 import { joinRoom } from './lib/nostr.bundle.mjs?v=sw-1';
-import { authenticateIdentity } from './src/crypto/auth.mjs?v=sw-1';
+import { authenticateChannel, authenticateIdentity } from './src/crypto/auth.mjs?v=sw-1';
 import { observePairingProgress, pairingStatus } from './lib/pairing-progress.mjs?v=sw-1';
+import { createRelayFallback } from './lib/relay-fallback.mjs?v=sw-1';
 
 const prefix = 'relay-chat-pair:';
 const codePattern = /^[a-f0-9]{32}$/;
@@ -214,7 +215,8 @@ export function newPairingCode(canvas) {
   }
 
   function setAnimation(nextPhase) {
-    if (phase === nextPhase || motion.matches || document.hidden) return;
+    if (!['connecting', 'verifying', 'received', 'failed'].includes(nextPhase) ||
+        phase === nextPhase || motion.matches || document.hidden) return;
     animator ??= createPairingAnimator(canvas, renderer);
     animator.begin();
     phase = nextPhase;
@@ -251,44 +253,82 @@ export function readPairingCode(value, { allowBare = true } = {}) {
   return codePattern.test(token) ? token : '';
 }
 
-function pairingLink(token, signal, getIdentity, setup, timeout = 45000, trusted, onStatus) {
+function pairingLink(token, signal, getIdentity, setup, timeout = 45000, trusted, onStatus, { waitForNegotiation = false } = {}) {
   if (signal.aborted) return Promise.reject(signal.reason);
   const lifetime = new AbortController();
+  const appId = trusted ? 'gabibrawl-relay-chat-trusted-v2' : 'gabibrawl-relay-chat-pair-v1';
   let lastPhase;
-  const report = phase => {
-    if (!onStatus || signal.aborted || lifetime.signal.aborted || phase === lastPhase) return;
+  let lastMessage;
+  const report = (phase, customMessage) => {
+    if (!onStatus || signal.aborted || lifetime.signal.aborted) return;
+    const message = customMessage ?? pairingStatus[phase];
+    if (!message || (phase === lastPhase && message === lastMessage)) return;
     lastPhase = phase;
-    onStatus(pairingStatus[phase], phase);
+    lastMessage = message;
+    onStatus(message, phase);
   };
+  let relayFallback = null;
+  let relayWanted = false;
+  let activateRelay = () => { relayWanted = true; };
+  let startRelayTimer = () => {};
+  const peers = new Map();
   const room = joinRoom({
-    appId: trusted ? 'gabibrawl-relay-chat-trusted-v2' : 'gabibrawl-relay-chat-pair-v1',
+    appId,
     password: trusted?.password || token, maxUsers: 2, identity: 'none',
     rtcConfig: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] },
-    ...(onStatus ? { rtcPolyfill: class extends RTCPeerConnection {
+    rtcPolyfill: class extends RTCPeerConnection {
       constructor(config) {
         super(config);
-        observePairingProgress(this, lifetime.signal, report);
+        observePairingProgress(this, lifetime.signal, phase => {
+          if (phase === 'connecting') startRelayTimer();
+          const hasRelayPeer = [...peers.values()].some(peer => peer.mode === 'relay');
+          if (phase !== 'verifying' && (hasRelayPeer || relayWanted || relayFallback?.active)) return;
+          report(phase);
+        }, () => activateRelay('Direct connection blocked. Trying chat-only relay…'));
       }
 
       setRemoteDescription(description) {
         if (description?.type === 'offer' || description?.type === 'answer') {
-          report('connecting');
+          startRelayTimer();
+          const hasRelayPeer = [...peers.values()].some(peer => peer.mode === 'relay');
+          if (!hasRelayPeer && !relayWanted && !relayFallback?.active) report('connecting');
         }
         return super.setRemoteDescription(description);
       }
-    } } : {})
+    }
   }, token);
   return new Promise((resolve, reject) => {
     let peerConnectionFailed = false;
     let timer;
+    let relayTimer;
+    let relayTimerStarted = false;
     let settled = false;
+    const joinListeners = new Set();
+    const messageListeners = new Set();
     function finish(error, result) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(relayTimer);
       signal.removeEventListener('abort', abort);
       error ? reject(error) : resolve(result);
     }
+    activateRelay = message => {
+      if (settled || signal.aborted || lifetime.signal.aborted) return;
+      clearTimeout(relayTimer);
+      const alreadyActive = relayWanted || relayFallback?.active;
+      relayWanted = true;
+      if (!alreadyActive) report('connecting', message || 'Trying chat-only relay fallback…');
+      relayFallback?.activate();
+    };
+    startRelayTimer = () => {
+      if (relayTimerStarted || trusted?.keepAlive || relayWanted || peers.size || settled || lifetime.signal.aborted) return;
+      relayTimerStarted = true;
+      relayTimer = setTimeout(() => {
+        if (!peers.size) activateRelay('Direct connection timed out. Trying chat-only relay…');
+      }, 6000);
+    };
+    if (!waitForNegotiation) startRelayTimer();
     function setTimeoutForPairing(ms) {
       if (settled) return false;
       clearTimeout(timer);
@@ -300,21 +340,50 @@ function pairingLink(token, signal, getIdentity, setup, timeout = 45000, trusted
     setTimeoutForPairing(timeout);
     const abort = () => finish(signal.reason);
     signal.addEventListener('abort', abort, { once: true });
-    const action = room.makeAction('relay-chat-pair-v1');
-    const peers = new Map();
-    room.onPeerJoin(({ peerId }) => {
-      const connection = room.getPeers()[peerId]?.connection;
-      if (!connection || peers.get(peerId)?.connection === connection) return;
-      report('verifying');
+    const rawAction = room.makeAction('relay-chat-pair-v1');
+    const peerRoom = {
+      onPeerJoin(cb) {
+        joinListeners.add(cb);
+        for (const [peerId, peer] of peers.entries()) {
+          if (!peer.controller.signal.aborted) cb({ peerId });
+        }
+      }
+    };
+    const action = {
+      onMessage(cb) {
+        messageListeners.add(cb);
+      },
+      async send(payload, { target } = {}) {
+        if (target) {
+          const peer = peers.get(target);
+          if (!peer || peer.controller.signal.aborted) throw new Error('Could not reach this pairing device.');
+          return peer.send(payload);
+        }
+        await Promise.all([...peers.values()].filter(p => !p.controller.signal.aborted).map(p => p.send(payload)));
+      }
+    };
+    function dropPeer(peerId) {
+      const peer = peers.get(peerId);
+      if (!peer) return;
+      peer.controller.abort();
+      peers.delete(peerId);
+      peerLeft?.(peerId);
+    }
+    function registerPeer({ peerId, mode, connection, externalSignal, runAuth, send }) {
+      const existing = peers.get(peerId);
+      if (existing && !existing.controller.signal.aborted) {
+        if (existing.mode !== mode) return null;
+        if (mode === 'webrtc' && existing.connection === connection) return null;
+        existing.controller.abort();
+      }
       peerConnectionFailed = false;
-      peers.get(peerId)?.controller.abort();
+      clearTimeout(relayTimer);
       const controller = new AbortController();
       const peerSignal = controller.signal;
       lifetime.signal.addEventListener('abort', () => controller.abort(), { once: true, signal: peerSignal });
-      const peer = { connection, controller, verified: undefined };
-      const verified = authenticateIdentity(connection, token, getIdentity, peerSignal, trusted?.expectedDevice)
-        .then(identity => (peerSignal.aborted ? null : identity));
-      peer.verified = verified;
+      externalSignal?.addEventListener('abort', () => dropPeer(peerId), { once: true, signal: peerSignal });
+      const verified = runAuth(peerSignal).then(identity => (peerSignal.aborted ? null : identity));
+      const peer = { mode, connection, controller, verified, send };
       peers.set(peerId, peer);
       void verified.catch(error => {
         if (peerSignal.aborted) return;
@@ -327,26 +396,92 @@ function pairingLink(token, signal, getIdentity, setup, timeout = 45000, trusted
         }
         finish(error);
       });
+      for (const cb of joinListeners) cb({ peerId });
+      return peer;
+    }
+    room.onPeerJoin(({ peerId }) => {
+      const connection = room.getPeers()[peerId]?.connection;
+      if (!connection) return;
+      const peer = registerPeer({
+        peerId, mode: 'webrtc', connection,
+        runAuth: peerSignal => authenticateIdentity(connection, token, getIdentity, peerSignal, trusted?.expectedDevice),
+        send: payload => rawAction.send(payload, { target: peerId })
+      });
+      if (peer) report('verifying');
     }, { replay: true });
-    const peerLeft = setup(room, action, finish, async id => {
+    rawAction.onMessage((message, { peerId }) => {
+      if (peers.get(peerId)?.mode !== 'webrtc') return;
+      for (const cb of messageListeners) cb(message, { peerId });
+    });
+    const peerLeft = setup(peerRoom, action, finish, async id => {
       const peer = peers.get(id);
       const identity = await peer?.verified;
       return peer && peers.get(id) === peer && !peer.controller.signal.aborted ? identity : null;
-    }, setTimeoutForPairing);
+    }, setTimeoutForPairing, {
+      isRelayPeer: id => peers.get(id)?.mode === 'relay',
+      activate: message => activateRelay(message)
+    });
     room.onPeerLeave(({ peerId }) => {
-      peers.get(peerId)?.controller.abort();
-      peers.delete(peerId);
-      peerLeft?.(peerId);
+      if (peers.get(peerId)?.mode === 'webrtc') dropPeer(peerId);
     });
     room.onError(({ code }) => {
       if (code === 'relay-failed' || code === 'room-full') finish(new Error('Could not reach this pairing device.'));
       if (code === 'peer-connect-failed') {
         peerConnectionFailed = true;
-        report('failed');
+        activateRelay('Device found, but direct connection was blocked. Switching to chat-only relay…');
       }
     });
+    void room.getSelf().then(self => {
+      if (settled || lifetime.signal.aborted || signal.aborted) return;
+      relayFallback = createRelayFallback({
+        appId,
+        roomId: token,
+        selfId: self.peerId,
+        password: trusted?.password || token,
+        maxPeers: 2,
+        signal: lifetime.signal,
+        shouldAcceptPeer: peerId => {
+          const existing = peers.get(peerId);
+          return !existing || existing.mode === 'relay' || existing.controller.signal.aborted;
+        },
+        onRelayError(code) {
+          if (code === 'relay-failed') finish(new Error('Could not reach this pairing device.'));
+        },
+        onPeer({ peerId, bindings, openChannel, signal: fbSignal }) {
+          const authCh = openChannel('auth');
+          const dataCh = openChannel('data');
+          const peer = registerPeer({
+            peerId, mode: 'relay', externalSignal: fbSignal,
+            runAuth: peerSignal => authenticateChannel({
+              channel: authCh, readBindings: () => bindings, roomId: token,
+              getIdentity, signal: peerSignal, expectedDevice: trusted?.expectedDevice
+            }),
+            send: async payload => {
+              if (dataCh.readyState !== 'open') throw new Error('Relay channel closed.');
+              dataCh.send(JSON.stringify(payload));
+            }
+          });
+          if (!peer) {
+            relayFallback?.retirePeer(peerId);
+            return;
+          }
+          report('verifying', 'Connected via chat-only relay. Finishing pairing…');
+          dataCh.addEventListener('message', ({ data }) => {
+            if (peers.get(peerId) !== peer || peer.controller.signal.aborted) return;
+            let message;
+            try { message = JSON.parse(data); } catch { return; }
+            for (const cb of messageListeners) cb(message, { peerId });
+          });
+        },
+        onPeerLeave(peerId) {
+          if (peers.get(peerId)?.mode === 'relay') dropPeer(peerId);
+        }
+      });
+      if (relayWanted) relayFallback.activate();
+    }).catch(() => {});
   }).finally(() => {
     lifetime.abort();
+    relayFallback?.close();
     return room.leave().catch(() => {});
   });
 }
@@ -362,12 +497,14 @@ function readTrustedRoom(value, address) {
 export function openTrustedChannel(address, signal, getIdentity, timeout, { onInvite, onCancel }) {
   const verifiedPeers = new Set();
   let actionRef;
+  let relayRef;
   let outgoing = null;
   let incoming = null;
 
   function clearOutgoing() {
     if (!outgoing) return;
     clearTimeout(outgoing.timer);
+    clearTimeout(outgoing.fallbackTimer);
     outgoing.signal.removeEventListener('abort', outgoing.abort);
     outgoing = null;
   }
@@ -384,13 +521,18 @@ export function openTrustedChannel(address, signal, getIdentity, timeout, { onIn
     current.reject(error);
   }
 
-  const done = pairingLink(address.code, signal, getIdentity, (room, action, _finish, authenticate) => {
+  const done = pairingLink(address.code, signal, getIdentity, (room, action, _finish, authenticate, _setTimeout, relayTools) => {
     actionRef = action;
+    relayRef = relayTools;
     room.onPeerJoin(async ({ peerId }) => {
       const identity = await authenticate(peerId)?.catch(() => null);
       if (!identity || signal.aborted) return;
       verifiedPeers.add(peerId);
       if (outgoing && !outgoing.signal.aborted) {
+        if (outgoing.fallbackTimer) {
+          clearTimeout(outgoing.fallbackTimer);
+          outgoing.fallbackTimer = null;
+        }
         void action.send({ kind: 'trusted-knock', room: outgoing.proposal }, { target: peerId }).catch(() => {});
       }
     }, { replay: true });
@@ -409,7 +551,7 @@ export function openTrustedChannel(address, signal, getIdentity, timeout, { onIn
           try {
             await action.send({ kind: 'trusted-reply', code: remote.code, decision: 'accepted' }, { target: peerId });
             await new Promise(resolve => setTimeout(resolve, 50));
-            current.resolve({ room: remote });
+            current.resolve({ room: { ...remote, relayFallback: relayTools.isRelayPeer(peerId) } });
           } catch (error) {
             current.reject(error);
           }
@@ -430,7 +572,7 @@ export function openTrustedChannel(address, signal, getIdentity, timeout, { onIn
           if (decision === 'accepted') await new Promise(resolve => setTimeout(resolve, 50));
         };
         incoming = { peerId, code, respond };
-        onInvite(remote, respond);
+        onInvite({ ...remote, relayFallback: relayTools.isRelayPeer(peerId) }, respond);
         void action.send({ kind: 'trusted-ack', code }, { target: peerId }).catch(() => {});
         return;
       }
@@ -451,7 +593,7 @@ export function openTrustedChannel(address, signal, getIdentity, timeout, { onIn
         const current = outgoing;
         clearOutgoing();
         current.resolve(message.decision === 'declined' ? { declined: true } :
-          { room: { ...current.proposal, expectedDevice: address.expectedDevice } });
+          { room: { ...current.proposal, expectedDevice: address.expectedDevice, relayFallback: relayTools.isRelayPeer(peerId) } });
       }
     });
     return peerId => {
@@ -477,7 +619,8 @@ export function openTrustedChannel(address, signal, getIdentity, timeout, { onIn
     return new Promise((resolve, reject) => {
       const abort = () => failOutgoing(knockSignal.reason);
       const timer = setTimeout(() => failOutgoing(new Error('Could not reach device.')), 30000);
-      outgoing = { proposal, delivered: false, signal: knockSignal, onDelivered, resolve, reject, timer, abort };
+      const fallbackTimer = verifiedPeers.size === 0 ? setTimeout(() => relayRef?.activate(), 2500) : null;
+      outgoing = { proposal, delivered: false, signal: knockSignal, onDelivered, resolve, reject, timer, fallbackTimer, abort };
       knockSignal.addEventListener('abort', abort, { once: true });
       if (actionRef) {
         for (const peerId of verifiedPeers) {
@@ -492,7 +635,7 @@ export function openTrustedChannel(address, signal, getIdentity, timeout, { onIn
 
 export function receiveRoomInvite(token, signal, displayName, validateInvite, getIdentity, onStatus) {
   let received = false;
-  return pairingLink(token, signal, getIdentity, (_room, action, finish, authenticate) => {
+  return pairingLink(token, signal, getIdentity, (_room, action, finish, authenticate, _setTimeout, relayTools) => {
     action.onMessage(async (message, { peerId }) => {
       const identity = await authenticate(peerId)?.catch(() => null);
       if (!identity || signal.aborted) return;
@@ -510,18 +653,18 @@ export function receiveRoomInvite(token, signal, displayName, validateInvite, ge
       received = true;
       try {
         await action.send({ kind: 'received' }, { target: peerId });
-        finish(null, { ...message, deviceId: identity.deviceId });
+        finish(null, { ...message, deviceId: identity.deviceId, relayFallback: relayTools.isRelayPeer(peerId) });
       } catch (error) {
         finish(error);
       }
     });
-  }, pairingLifetime, undefined, onStatus);
+  }, pairingLifetime, undefined, onStatus, { waitForNegotiation: true });
 }
 
-export function sendRoomInvite(token, prepareInvite, signal, getIdentity) {
+export function sendRoomInvite(token, prepareInvite, signal, getIdentity, onStatus) {
   let target;
   let sent = false;
-  return pairingLink(token, signal, getIdentity, (room, action, finish, authenticate) => {
+  return pairingLink(token, signal, getIdentity, (room, action, finish, authenticate, _setTimeout, relayTools) => {
     room.onPeerJoin(async ({ peerId }) => {
       if (target) return;
       target = peerId;
@@ -538,9 +681,9 @@ export function sendRoomInvite(token, prepareInvite, signal, getIdentity) {
     action.onMessage(async (message, { peerId }) => {
       if (peerId !== target || !sent || message?.kind !== 'received') return;
       const identity = await authenticate(peerId).catch(() => null);
-      if (identity && !signal.aborted) finish(null, identity);
+      if (identity && !signal.aborted) finish(null, { ...identity, relayFallback: relayTools.isRelayPeer(peerId) });
     });
-  });
+  }, undefined, undefined, onStatus);
 }
 
 async function configureCamera(track, signal) {

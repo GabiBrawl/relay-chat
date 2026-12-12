@@ -73,3 +73,24 @@ export function downloadLink(name, url) {
   link.click();
   link.remove();
 }
+
+export function setRelayBlocked(buttonNode, blocked, unavailable, blockedTitle, defaultTitle) {
+  if (!buttonNode) return;
+  if (unavailable) {
+    buttonNode.disabled = true;
+    buttonNode.removeAttribute('aria-disabled');
+    delete buttonNode.dataset.relayBlocked;
+    if (defaultTitle) buttonNode.title = defaultTitle;
+    return;
+  }
+  buttonNode.disabled = false;
+  if (blocked) {
+    buttonNode.setAttribute('aria-disabled', 'true');
+    buttonNode.dataset.relayBlocked = 'true';
+    if (blockedTitle) buttonNode.title = blockedTitle;
+  } else {
+    buttonNode.removeAttribute('aria-disabled');
+    delete buttonNode.dataset.relayBlocked;
+    if (defaultTitle) buttonNode.title = defaultTitle;
+  }
+}

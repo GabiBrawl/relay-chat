@@ -133,8 +133,11 @@ export function createVerifyScanner({
           password: current.password,
           receipt: { nonce: attempt.nonce, peerId: current.transport.id }
         };
-      }, controller.signal, () => current.identity);
+      }, controller.signal, () => current.identity, message => {
+        if (!controller.signal.aborted) setScanStatus(message);
+      });
       if (controller.signal.aborted) return;
+      if (device?.relayFallback) current.preferRelay?.();
       if (inviteField.value.trim() === value) inviteField.value = '';
       attempt.delivered = true;
       attempt.deviceId = device.deviceId;

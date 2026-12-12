@@ -71,13 +71,17 @@ export function createRoomTransport({
 }) {
   function callbacks(current) {
     return {
-      join(id, identity) {
+      join(id, identity, meta) {
         if (current !== getActive()) return;
         if (current.direct) {
           if (current.directPeer && current.directPeer !== id) return;
           current.directPeer = id;
         }
-        current.peers.set(id, { name: current.names.get(id) || 'Guest', identity });
+        const mode = meta?.mode === 'relay' ? 'relay' : 'webrtc';
+        current.peers.set(id, { name: current.names.get(id) || 'Guest', identity, mode });
+        if (mode === 'relay') current.relayFallbackActive = true;
+        else if (![...current.peers.values()].some(peer => peer.mode === 'relay')) current.relayFallbackActive = false;
+        toasts.dismissToast('connection-relay-fallback-connecting');
         protocol.greet(current, id);
         roomUi.drawPeople(current);
       },
@@ -100,13 +104,35 @@ export function createRoomTransport({
         filesUi.startFilePulls(current);
         roomUi.drawPeople(current);
       },
+      peerMode(id, mode, identity) {
+        const peer = current.peers.get(id);
+        if (current !== getActive() || !peer) return;
+        peer.mode = mode === 'relay' ? 'relay' : 'webrtc';
+        if (identity) peer.identity = identity;
+        if (peer.mode === 'relay') current.relayFallbackActive = true;
+        else if (![...current.peers.values()].some(item => item.mode === 'relay')) current.relayFallbackActive = false;
+        if (peer.mode === 'webrtc') {
+          toasts.dismissToast('relay-feature-files');
+          toasts.dismissToast('relay-feature-calls');
+          toasts.dismissToast('connection-relay-fallback-connecting');
+          toasts.pushToast(`Upgraded connection with ${peer.name} to direct P2P. Files and calls are now available.`,
+            { id: `peer-upgrade-${id}`, tone: 'info' });
+        }
+        for (const file of current.files.values()) filesUi.paintFile(current, file);
+        roomUi.drawPeople(current);
+      },
       peerVerify(id, info) {
         const peer = current.peers.get(id);
         if (current !== getActive() || !peer || !info) return;
-        const changed = Boolean(info.tampered || (peer.verifyDigest && peer.verifyDigest !== info.digest));
+        const upgraded = Boolean(info.upgradedFromRelay);
+        const changed = Boolean(!upgraded && (info.tampered || (peer.verifyDigest && peer.verifyDigest !== info.digest)));
         peer.verifyCode = info.code;
         peer.verifyDigest = info.digest;
-        if (changed) {
+        if (info.mode) peer.mode = info.mode;
+        if (upgraded) {
+          peer.verified = false;
+          peer.tampered = false;
+        } else if (changed) {
           peer.verified = false;
           peer.tampered = true;
           toasts.report(`Security warning: ${peer.name}’s connection keys changed. Re-verify their code.`);
@@ -280,6 +306,14 @@ export function createRoomTransport({
       fileDone: (...args) => filesUi.finishFile(current, ...args),
       error(code) {
         if (current !== getActive()) return;
+        if (code === 'relay-fallback-connecting') {
+          current.relayFallbackActive = true;
+          roomUi.drawPeople(current);
+          toasts.pushToast('Direct connection blocked — switching to chat-only relay mode (encrypted text chat only).',
+            { id: 'connection-relay-fallback-connecting', tone: 'loading' });
+          return;
+        }
+        if (code === 'relay-failed') toasts.dismissToast('connection-relay-fallback-connecting');
         if (current.trusted && ['decrypt-failed', 'password-auth-failed', 'identity-auth-failed', 'peer-connect-failed'].includes(code)) {
           toasts.pushToast(`Could not establish a secure chat with ${current.directName}. Go back to Trusted devices and try again.`,
             { id: 'trusted-connection', tone: 'warning' });
@@ -313,6 +347,10 @@ export function createRoomTransport({
     current.closePreviousTransport?.();
     get('upgrade-notice').hidden = true;
     get('upgrade-join').disabled = false;
+    get('relay-notice').hidden = true;
+    get('relay-details').open = false;
+    get('voice-relay-note').hidden = true;
+    get('mobile-voice-relay-note').hidden = true;
     for (const batch of current.fileBatches.values()) {
       if (batch.archive) URL.revokeObjectURL(batch.archive.url);
     }
@@ -369,7 +407,9 @@ export function createRoomTransport({
       }
     ]));
     transport = await connectChat({
-      code, password, direct: current.direct, identity: () => current.identity,
+      code, password, direct: current.direct,
+      preferRelayFallback: Boolean(current.preferRelayFallback),
+      identity: () => current.identity,
       expectedDevice: current.expectedDevice, callbacks: guardedCallbacks
     });
     return {
@@ -386,6 +426,7 @@ export function createRoomTransport({
       },
       activate() {
         current.transport = transport;
+        if (current.preferRelayRequested) transport.preferRelayFallback?.();
         const events = pending;
         pending = null;
         for (const event of events) event();
@@ -423,7 +464,7 @@ export function createRoomTransport({
     }
   }
 
-  async function openRoom(create, pairingReceipt, direct = false, trustedRoom, pairedIdentity) {
+  async function openRoom(create, pairingReceipt, direct = false, trustedRoom, pairedIdentity, options = {}) {
     if (getActive()) return;
     if (typeof crypto.randomUUID !== 'function') { toasts.report('Open Relay Chat over HTTPS or localhost.'); return; }
     const password = trustedRoom?.password || passwordField.value;
@@ -457,6 +498,14 @@ export function createRoomTransport({
       password,
       pairingReceipt,
       trusted: Boolean(trustedRoom),
+      preferRelayFallback: Boolean(options?.preferRelayFallback || trustedRoom?.relayFallback || pairingReceipt?.relayFallback),
+      preferRelayRequested: false,
+      relayFallbackActive: false,
+      preferRelay() {
+        this.preferRelayFallback = true;
+        this.preferRelayRequested = true;
+        this.transport?.preferRelayFallback?.();
+      },
       expectedDevice: trustedRoom?.expectedDevice || (parsed.direct ? pairingReceipt?.deviceId : undefined),
       ...session,
       peers: new Map(),

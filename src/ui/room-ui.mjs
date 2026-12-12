@@ -1,5 +1,5 @@
 import { topicPattern, voiceChannels } from './constants.mjs';
-import { button, node, shieldIcon } from './dom.mjs';
+import { button, node, setRelayBlocked, shieldIcon } from './dom.mjs';
 import { dm, selectedPeer } from './protocol.mjs';
 import { deviceBadge, saveNickname } from './storage.mjs';
 
@@ -144,6 +144,12 @@ export function createRoomUi({
     }
   }
 
+  const defaultSecurityTransport = 'WebRTC encrypts chat, files, and calls in transit and checks for tampering. Compare each person’s unique code in People to verify who is on the other end.';
+  const defaultSecurityRoute = 'Messages stay in this tab. Public Nostr relays help peers connect. Chat, files, and audio go directly between devices, and peers can see each other’s IP addresses.';
+  const defaultSecurityMobileNote = 'Peers can see each other’s IP addresses. Messages stay in this tab.';
+  const relaySecurityTransport = 'Chat-only relay mode uses ephemeral P-256 ECDH + AES-GCM (and CPace room encryption if password-protected), signed with each device’s ECDSA key. Verify each person’s unique code in People as usual.';
+  const relaySecurityRoute = 'Messages stay in this tab. Because direct P2P was blocked, encrypted chat messages are routed through public Nostr relays instead—files, voice, and video are disabled.';
+
   function drawDirectHeader(current) {
     if (!current.direct) return;
     const id = current.directPeer;
@@ -154,32 +160,41 @@ export function createRoomUi({
     const statusNode = get('direct-status');
     const verifyBtn = get('direct-verify');
     if (peer) {
-      statusNode.textContent = peer.call ? 'In call' : 'Online';
-      statusNode.dataset.state = peer.call ? 'call' : 'online';
+      if (peer.call) {
+        statusNode.textContent = 'In call';
+        statusNode.dataset.state = 'call';
+      } else if (peer.mode === 'relay') {
+        statusNode.textContent = 'Chat-only · Relay';
+        statusNode.dataset.state = 'relay';
+      } else {
+        statusNode.textContent = 'Online';
+        statusNode.dataset.state = 'online';
+      }
       const { state, label: verifyLabel } = peerVerifyStatus(peer);
       verifyBtn.hidden = false;
       get('direct-trust-label').textContent = state === 'trusted' ? 'Trusted' : verifyLabel;
       verifyBtn.dataset.verifyState = state;
       verifyBtn.setAttribute('aria-label', `${verifyLabel}. Open verification code for ${peer.name}`);
     } else {
-      statusNode.textContent = current.directName ? 'Offline · Waiting' : 'Share invite';
+      statusNode.textContent = current.relayFallbackActive ? 'Trying chat-only relay' : current.directName ? 'Offline · Waiting' : 'Share invite';
       statusNode.dataset.state = 'waiting';
       verifyBtn.hidden = true;
     }
     const callBtn = get('direct-call');
     callBtn.hidden = Boolean(current.call);
-    callBtn.disabled = !current.transport || !peer || current.startingVoice;
+    const unavailable = !current.transport || !peer || current.startingVoice;
+    const relayBlocked = Boolean(peer?.mode === 'relay');
+    setRelayBlocked(callBtn, relayBlocked, unavailable, 'Calls require direct P2P (unavailable in chat-only relay mode)', 'Start call');
     const incoming = Boolean(peer?.call && !current.call);
     callBtn.dataset.incoming = String(incoming);
-    callBtn.classList.toggle('relay-chat-primary', Boolean(peer && !current.call));
+    callBtn.classList.toggle('relay-chat-primary', Boolean(peer && !relayBlocked && !current.call));
     get('direct-call-label').textContent = incoming ? 'Join call' : 'Call';
     const videoBtn = get('direct-video');
     const videoLabel = incoming ? 'Join with video' : 'Start video call';
     videoBtn.hidden = callBtn.hidden;
-    videoBtn.disabled = callBtn.disabled;
-    videoBtn.dataset.incoming = String(incoming && Boolean(peer.camera));
+    setRelayBlocked(videoBtn, relayBlocked, unavailable, 'Video calls require direct P2P (unavailable in chat-only relay mode)', videoLabel);
+    videoBtn.dataset.incoming = String(incoming && Boolean(peer?.camera));
     videoBtn.setAttribute('aria-label', videoLabel);
-    videoBtn.title = videoLabel;
     get('open-invite').textContent = 'Invite';
     get('leave').textContent = 'Leave chat';
     get('confirm-leave').textContent = 'Leave chat';
@@ -241,6 +256,9 @@ export function createRoomUi({
       const verifyTag = node('span', 'relay-chat-verify-state', label);
       verifyTag.dataset.verifyState = state;
       sub.append(verifyTag);
+      if (peer.mode === 'relay') {
+        sub.append(node('span', 'relay-chat-relay-badge', ' · Chat-only relay'));
+      }
       if (peer.call) {
         sub.append(node('span', 'relay-chat-voice-inline', ` · ${peer.voice || 'Voice'}${peer.muted ? ' · Muted' : ''}`));
       }
@@ -284,8 +302,12 @@ export function createRoomUi({
       get('empty-label').textContent = solo ? `Waiting for ${waitingFor}`
         : `Connected with ${directPeer?.name || 'your peer'}`;
       get('empty-description').textContent = solo
-        ? current.trusted ? 'Opening your private chat.' : 'Share the invite link or QR code to start a 1-to-1 chat.'
-        : 'Send a message, share a file, or tap Call.';
+        ? current.relayFallbackActive
+          ? 'Direct P2P was blocked — trying chat-only relay mode over public Nostr relays.'
+          : current.trusted ? 'Opening your private chat.' : 'Share the invite link or QR code to start a 1-to-1 chat.'
+        : directPeer?.mode === 'relay'
+          ? 'Chat-only relay connected — encrypted text works; files and calls require direct P2P.'
+          : 'Send a message, share a file, or tap Call.';
       get('empty-invite').textContent = 'Share invite';
       get('empty-invite').hidden = !solo || current.trusted;
       get('empty-description').hidden = false;
@@ -301,9 +323,32 @@ export function createRoomUi({
     get('password-hint').hidden = get('add-password').hidden;
     get('security-password').hidden = get('mobile-password').hidden = Boolean(current.password) || !current.transport;
     drawMobileSecurity(current);
+    const peersList = [...current.peers.values()];
+    const anyRelay = peersList.some(peer => peer.mode === 'relay');
+    const allRelay = peersList.length > 0 && peersList.every(peer => peer.mode === 'relay');
+    const relayOnlySecurity = allRelay || (Boolean(current.relayFallbackActive) && peersList.length === 0);
+    get('security-transport').textContent = relayOnlySecurity ? relaySecurityTransport : defaultSecurityTransport;
+    get('security-route').textContent = relayOnlySecurity ? relaySecurityRoute : defaultSecurityRoute;
+    get('security-mobile-note').textContent = relayOnlySecurity ? relaySecurityRoute : defaultSecurityMobileNote;
+    const showRelayNotice = anyRelay || Boolean(current.relayFallbackActive);
+    get('relay-notice').hidden = !showRelayNotice;
+    if (!showRelayNotice) get('relay-details').open = false;
+    else if (peersList.length === 0) {
+      get('relay-summary').textContent = 'Direct connection was blocked — trying chat-only relay mode over public Nostr relays (encrypted text only).';
+    } else if (allRelay) {
+      get('relay-summary').textContent = 'Chat-only relay mode active. Encrypted text chat works over public Nostr relays; files, voice, and video require direct peer-to-peer.';
+    } else {
+      get('relay-summary').textContent = 'Mixed connections: relay-only peers can chat via text, but cannot send/receive files or join voice/video calls.';
+    }
+    get('voice-relay-note').hidden = !(allRelay && !current.direct);
+    get('mobile-voice-relay-note').hidden = !(allRelay && !current.direct);
     const historyOn = get('history').checked;
     get('count').textContent = String(peopleCount);
-    get('connection').textContent = historyOn ? `${peopleCount} online · History on` : `${peopleCount} online`;
+    const baseConnection = allRelay ? `${peopleCount} online · Chat-only relay`
+      : anyRelay ? `${peopleCount} online · Mixed relay/P2P`
+      : current.relayFallbackActive && count === 0 ? `${peopleCount} online · Trying relay`
+      : `${peopleCount} online`;
+    get('connection').textContent = historyOn ? `${baseConnection} · History on` : baseConnection;
     const direct = selectedPeer(current);
     get('conversation').textContent = conversationLabel(current);
     get('channels').replaceChildren(...Array.from(current.topics, topic => linkTo(current, `room/${topic}`, `# ${topic}`)));
@@ -333,8 +378,13 @@ export function createRoomUi({
       const name = node('h3', '', channel);
       const join = button(joined ? 'Open call' : 'Join');
       join.setAttribute('aria-label', joined ? `Open ${channel} call` : `Join ${channel}`);
-      join.disabled = !current.transport || current.startingVoice;
+      setRelayBlocked(join, !joined && allRelay, !current.transport || current.startingVoice,
+        'Voice calls require direct P2P (unavailable in chat-only relay mode)');
       join.addEventListener('click', () => {
+        if (join.getAttribute('aria-disabled') === 'true') {
+          void joinVoice(current, channel);
+          return;
+        }
         showVoice(current, channel);
         get('voice-back').focus({ preventScroll: true });
         if (!joined) void joinVoice(current, channel);
@@ -344,7 +394,15 @@ export function createRoomUi({
     }));
     drawVoice(current);
     drawDirectHeader(current);
-    get('attach').disabled = !current.transport || (current.direct ? !directPeer : (direct ? !current.peers.has(direct) : !count));
+    const hasAttachTarget = current.direct ? Boolean(directPeer) : (direct ? current.peers.has(direct) : Boolean(count));
+    const attachUnavailable = !current.transport || !hasAttachTarget;
+    const attachRelayBlocked = Boolean(hasAttachTarget && (current.direct
+      ? directPeer?.mode === 'relay'
+      : direct
+        ? current.peers.get(direct)?.mode === 'relay'
+        : allRelay));
+    setRelayBlocked(get('attach'), attachRelayBlocked, attachUnavailable,
+      'File sharing requires direct P2P (unavailable in chat-only relay mode)', 'Attach files');
   }
 
   function setChannelForm(expanded) {

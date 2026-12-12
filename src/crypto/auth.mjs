@@ -23,9 +23,11 @@ function transcript(roomId, signer, signerDtls, verifier, verifierDtls) {
   ]));
 }
 
-export function authenticateIdentity(connection, roomId, getIdentity, signal, expectedDevice) {
+/**
+ * Authenticates both peers over an already-established signaling or transport channel using ECDSA P-256 bound to session fingerprints/keys.
+ */
+export function authenticateChannel({ channel, readBindings, roomId, getIdentity, signal, expectedDevice }) {
   if (signal.aborted) return Promise.reject(signal.reason);
-  const channel = connection.createDataChannel('relay-chat-auth-v1', { negotiated: true, id: 67 });
   const events = new AbortController();
   return new Promise((resolve, reject) => {
     let remote;
@@ -49,9 +51,8 @@ export function authenticateIdentity(connection, roomId, getIdentity, signal, ex
     }
     async function sendHello() {
       const identity = await getIdentity();
-      const localDtls = extractDtlsFingerprints(connection.localDescription?.sdp);
-      const remoteDtls = extractDtlsFingerprints(connection.remoteDescription?.sdp);
-      if (!localDtls.length || !remoteDtls.length) throw new Error('Missing WebRTC fingerprints.');
+      const { local: localDtls = [], remote: remoteDtls = [] } = readBindings();
+      if (!localDtls.length || !remoteDtls.length) throw new Error('Missing connection bindings.');
       const hello = {
         kind: 'AUTH_HELLO', publicKey: identity.publicKey, encryptionKey: identity.encryptionKey,
         nonce: hex(crypto.getRandomValues(new Uint8Array(32))), timestamp: Date.now()
@@ -158,5 +159,21 @@ export function authenticateIdentity(connection, roomId, getIdentity, signal, ex
         fail();
       }
     }, options);
+  });
+}
+
+export function authenticateIdentity(connection, roomId, getIdentity, signal, expectedDevice) {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  const channel = connection.createDataChannel('relay-chat-auth-v1', { negotiated: true, id: 67 });
+  return authenticateChannel({
+    channel,
+    readBindings: () => ({
+      local: extractDtlsFingerprints(connection.localDescription?.sdp),
+      remote: extractDtlsFingerprints(connection.remoteDescription?.sdp)
+    }),
+    roomId,
+    getIdentity,
+    signal,
+    expectedDevice
   });
 }

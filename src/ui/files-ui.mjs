@@ -13,8 +13,15 @@ export function createFilesUi({
   broadcast,
   dm,
   learnTopics,
-  selectedPeer
+  selectedPeer,
+  report,
+  pushToast
 }) {
+  function unpullableRelayOnly(current, file) {
+    if (file.ready) return false;
+    const sources = [...file.sources].map(id => current.peers.get(id)).filter(Boolean);
+    return sources.length > 0 && sources.every(peer => peer.mode === 'relay');
+  }
   let wakeLock;
   let wakeLockWanted = false;
   let wakeLockPending = false;
@@ -209,7 +216,10 @@ export function createFilesUi({
       }
     }
     batch.download.disabled = !batch.archive && batch.files.some(file => !file.ready);
-    batch.status.textContent = batch.error || (batch.download.disabled ? 'Waiting for all attachments to be available.' : '');
+    const hasRelayOnlyFile = batch.download.disabled && batch.files.some(file => unpullableRelayOnly(current, file));
+    batch.status.textContent = batch.error || (hasRelayOnlyFile
+      ? 'Requires direct P2P (unavailable in chat-only relay mode).'
+      : batch.download.disabled ? 'Waiting for all attachments to be available.' : '');
   }
 
   function paintFile(current, file) {
@@ -241,7 +251,11 @@ export function createFilesUi({
         if (own) {
           updateHostCounts(current);
         } else {
-          file.detail.textContent = file.error || file.completedSummary || (file.ready ? '' : 'Waiting for a device with this file.');
+          file.detail.textContent = file.error || file.completedSummary || (file.ready
+            ? ''
+            : unpullableRelayOnly(current, file)
+              ? 'Requires direct P2P (unavailable in chat-only relay mode).'
+              : 'Waiting for a device with this file.');
         }
       }
     }
@@ -711,7 +725,15 @@ export function createFilesUi({
     }
   }
 
-  get('attach').addEventListener('click', () => get('file').click(), { signal });
+  get('attach').addEventListener('click', () => {
+    if (get('attach').getAttribute('aria-disabled') === 'true') {
+      const msg = 'File sharing is unavailable in chat-only relay mode because public Nostr relays only forward small encrypted chat packets. Put devices on different networks or enable router NAT loopback to restore direct P2P.';
+      if (pushToast) pushToast(msg, { id: 'relay-feature-files', tone: 'info' });
+      else report?.(msg);
+      return;
+    }
+    get('file').click();
+  }, { signal });
   get('file').addEventListener('change', async event => {
     const files = Array.from(event.target.files);
     event.target.value = '';

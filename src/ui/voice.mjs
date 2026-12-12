@@ -1,5 +1,5 @@
 import { voiceChannels } from './constants.mjs';
-import { micIcon, micMutedIcon, node, volumeIcon, volumeMutedIcon } from './dom.mjs';
+import { micIcon, micMutedIcon, node, setRelayBlocked, volumeIcon, volumeMutedIcon } from './dom.mjs';
 
 export function createVoice({
   root,
@@ -10,9 +10,24 @@ export function createVoice({
   getActive,
   profile,
   report,
+  pushToast,
   drawPeople,
   drawDirectHeader
 }) {
+  function isVoiceBlockedByRelay(current) {
+    if (!current?.peers.size) return false;
+    if (current.direct) {
+      const peer = current.directPeer ? current.peers.get(current.directPeer) : undefined;
+      return peer?.mode === 'relay';
+    }
+    return [...current.peers.values()].every(peer => peer.mode === 'relay');
+  }
+
+  function showRelayCallToast() {
+    const msg = 'Voice and video calls are unavailable in chat-only relay mode because live media streams require direct peer-to-peer WebRTC. Put devices on different networks or enable router NAT loopback to restore direct P2P.';
+    if (pushToast) pushToast(msg, { id: 'relay-feature-calls', tone: 'info' });
+    else report(msg);
+  }
   let audioContext;
 
   function unlockChime() {
@@ -132,7 +147,8 @@ export function createVoice({
     get('voice-title').textContent = selected;
     get('voice-count').textContent = `Voice · ${count} in channel`;
     const callButton = get('call');
-    callButton.disabled = !current.transport || current.startingVoice;
+    setRelayBlocked(callButton, !connected && isVoiceBlockedByRelay(current), !current.transport || current.startingVoice,
+      'Voice calls require direct P2P (unavailable in chat-only relay mode)');
     callButton.textContent = current.stream ? 'Switch to this channel' : 'Join voice';
     callButton.hidden = connected;
     get('call-leave').hidden = !connected;
@@ -397,6 +413,10 @@ export function createVoice({
 
   async function joinVoice(current, selected, video = false) {
     if (!current?.transport || current.startingVoice) return;
+    if (!current.stream && isVoiceBlockedByRelay(current)) {
+      showRelayCallToast();
+      return;
+    }
     if (current.transport.mediaAvailable === false) {
       report('This browser does not support protected audio or video calls.');
       return;
@@ -485,6 +505,10 @@ export function createVoice({
     get(control).addEventListener('click', () => {
       const active = getActive();
       if (active?.direct && active.directPeer && active.peers.has(active.directPeer)) {
+        if (isVoiceBlockedByRelay(active)) {
+          showRelayCallToast();
+          return;
+        }
         void joinVoice(active, voiceChannels[0], control === 'direct-video');
       }
     }, { signal });

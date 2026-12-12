@@ -194,7 +194,9 @@ export function createTrustedDevices({
       }
       if (!room || getActive() || controller.signal.aborted || getSelectedIdentity() !== owner || isIdentityBusy()) return;
       closeModal(false);
-      await openRoom(false, undefined, true, { ...room, label: device.label });
+      await openRoom(false, undefined, true, { ...room, label: device.label }, undefined, {
+        preferRelayFallback: Boolean(room.relayFallback)
+      });
     } catch {
       if (!controller.signal.aborted) report(request?.delivered ? 'The chat request expired.'
         : request ? `Could not reach ${device.label}. Ask them to open Relay Chat with their identity unlocked.`

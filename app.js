@@ -59,6 +59,7 @@ function mount(container) {
     getActive,
     profile: protocol.profile,
     report: toasts.report,
+    pushToast: toasts.pushToast,
     drawPeople: current => roomUi.drawPeople(current),
     drawDirectHeader: current => roomUi.drawDirectHeader(current)
   });
@@ -89,7 +90,9 @@ function mount(container) {
     broadcast: protocol.broadcast,
     dm,
     learnTopics: protocol.learnTopics,
-    selectedPeer
+    selectedPeer,
+    report: toasts.report,
+    pushToast: toasts.pushToast
   });
 
   const trusted = createTrustedDevices({

@@ -84,8 +84,8 @@ export function render() {
                   <div class="relay-chat-security-details">
                     <h2>Room security</h2>
                     <p data-chat-security-detail></p>
-                    <p>WebRTC encrypts chat, files, and calls in transit and checks for tampering. Compare each person’s unique code in People to verify who is on the other end.</p>
-                    <p>Messages stay in this tab. Public Nostr relays help peers connect. Chat, files, and audio go directly between devices, and peers can see each other’s IP addresses.</p>
+                    <p data-chat-security-transport>WebRTC encrypts chat, files, and calls in transit and checks for tampering. Compare each person’s unique code in People to verify who is on the other end.</p>
+                    <p data-chat-security-route>Messages stay in this tab. Public Nostr relays help peers connect. Chat, files, and audio go directly between devices, and peers can see each other’s IP addresses.</p>
                     <button type="button" class="relay-chat-button" data-chat-security-password hidden>Add a password</button>
                   </div>
                 </details>
@@ -108,6 +108,22 @@ export function render() {
             <p data-chat-upgrade-description role="status"></p>
             <button type="button" class="relay-chat-button relay-chat-primary" data-chat-upgrade-join>Join protected session</button>
             <button type="button" class="relay-chat-button" data-chat-upgrade-dismiss>Dismiss</button>
+          </div>
+          <div class="relay-chat-relay-notice" data-chat-relay-notice hidden>
+            <p role="status" data-chat-relay-summary>Chat-only relay mode active. End-to-end encrypted text chat works over public Nostr relays; files, voice, and video require direct peer-to-peer.</p>
+            <details class="relay-chat-relay-details" data-chat-relay-details>
+              <summary>Why files &amp; calls are unavailable · Possible fixes</summary>
+              <div class="relay-chat-relay-body">
+                <p><strong>Why the rest is unavailable:</strong> Direct WebRTC could not connect between these devices, so Relay Chat switched to end-to-end encrypted chat packets over public Nostr relays. Relays only carry small text messages, whereas file transfers and voice/video streams need a direct peer-to-peer connection.</p>
+                <p><strong>Possible fixes to restore full P2P (files &amp; calls):</strong></p>
+                <ul>
+                  <li>Put the devices on different networks (for example, mobile data on your phone and Wi-Fi on your computer) when testing on the same router or hotspot.</li>
+                  <li>Allow local-network / mDNS host discovery in desktop browsers, or disable AP/client isolation and enable NAT loopback/hairpinning in your router settings.</li>
+                  <li>Turn off VPNs or strict firewalls blocking peer-to-peer UDP, then stay in the chat—Relay Chat will automatically upgrade to direct P2P if a direct path opens.</li>
+                  <li>For permanent direct P2P across restrictive NATs without a public direct route, self-hosting a TURN relay server would be required (Relay Chat has no central TURN server).</li>
+                </ul>
+              </div>
+            </details>
           </div>
           <div class="relay-chat-voice-strip" data-chat-voice-strip hidden>
             <button type="button" class="relay-chat-voice-jump" data-chat-voice-current>
@@ -177,6 +193,7 @@ export function render() {
                   <button type="button" class="relay-chat-button" data-chat-play hidden>Enable audio</button>
                 </div>
                 <p data-chat-mic-note>Your microphone is used only after you join.</p>
+                <p class="relay-chat-voice-relay-note" data-chat-voice-relay-note hidden>Voice and video calls require direct peer-to-peer WebRTC and are unavailable in chat-only relay mode. Expand the relay notice above to see why and possible fixes.</p>
               </div>
             </section>
             <aside class="relay-chat-people" id="relay-chat-navigation" data-chat-navigation aria-label="Room navigation">
@@ -202,6 +219,7 @@ export function render() {
                   <h3>Voice</h3>
                   <div class="relay-chat-links" data-chat-voices></div>
                   <div class="relay-chat-voice-directory" data-chat-mobile-voices></div>
+                  <p class="relay-chat-voice-relay-note" data-chat-mobile-voice-relay-note hidden>Voice calls require direct peer-to-peer WebRTC and are unavailable in chat-only relay mode. Expand the relay notice in Chats for possible fixes.</p>
                   <p class="relay-chat-voice-privacy">Your microphone is used only after you join.</p>
                 </section>
                 <section class="relay-chat-rail-section" data-room-section="people">
@@ -262,7 +280,7 @@ export function render() {
               <li data-security-option="weak">${shieldIcon}<div><strong>Weak password</strong><p>Short or repetitive passwords are easier to guess.</p></div><span class="relay-chat-security-current">Current</span></li>
               <li data-security-option="strong">${shieldIcon}<div><strong>Secure password</strong><p>A strong shared password protects the extra encryption layer.</p></div><span class="relay-chat-security-current">Current</span></li>
             </ul>
-            <p class="relay-chat-security-note">Peers can see each other’s IP addresses. Messages stay in this tab.</p>
+            <p class="relay-chat-security-note" data-chat-security-mobile-note>Peers can see each other’s IP addresses. Messages stay in this tab.</p>
             <button type="button" class="relay-chat-button" data-chat-mobile-password hidden>Add a password</button>
           </div>
           <div class="relay-chat-verify-sheet" data-chat-verify-panel hidden>

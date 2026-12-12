@@ -161,7 +161,14 @@ export function createLobbyPairing({
       const { receipt } = invitation;
       const validReceipt = typeof receipt?.nonce === 'string' && messagePattern.test(receipt.nonce) &&
         typeof receipt.peerId === 'string' && receipt.peerId.length > 0 && receipt.peerId.length <= 128;
-      await openRoom(false, validReceipt ? { ...receipt, deviceId: invitation.deviceId } : undefined, false, undefined, choice);
+      await openRoom(
+        false,
+        validReceipt ? { ...receipt, deviceId: invitation.deviceId } : undefined,
+        false,
+        undefined,
+        choice,
+        { preferRelayFallback: Boolean(invitation.relayFallback) }
+      );
     } catch (error) {
       if (controller.signal.aborted || getActive()) return;
       const expired = /timed out/i.test(error?.message || '');

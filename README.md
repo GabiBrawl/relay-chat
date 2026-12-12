@@ -2,7 +2,7 @@
 
 [Relay Chat](https://chat.gabibrawl.dev/) is a browser-based peer-to-peer app for invite-only text rooms, file sharing, and voice channels. Invites can be shared by link or QR code, and rooms can use a password.
 
-Public Nostr relays help peers connect. Messages, files, and voice travel directly between devices over WebRTC. Peers can see each other's IP addresses. Messages stay in the open tab, with optional history sharing for newcomers.
+Public Nostr relays help peers connect. Messages, files, and voice travel directly between devices over WebRTC, and peers can see each other's IP addresses. If direct WebRTC is blocked or fails to connect, Relay Chat can fall back to chat-only relay mode, forwarding end-to-end encrypted text packets over public Nostr relays (file transfers and voice/video calls remain direct P2P only). Messages stay in the open tab, with optional history sharing for newcomers.
 
 ## Device identity
 
@@ -22,7 +22,7 @@ The static site serves the bundled identity module. Its source is `src/crypto/id
 
 ## Password encryption prototype
 
-On this branch, create a room or direct chat with a password to use the prototype. Both participants need this build. Share the password separately from the invite, through a trusted channel. The **Add a password** flow sends connected participants the new session code and prompts them to enter the password themselves.
+Create a room or direct chat with a password to use the prototype. Both participants need a compatible build. Share the password separately from the invite, through a trusted channel. The **Add a password** flow sends connected participants the new session code and prompts them to enter the password themselves.
 
 Password rooms use CPace with explicit key confirmation and separate AES-GCM keys for chat, file transfers, and encoded audio and video. Calls require browser support for WebRTC encoded transforms. An unsupported browser can still exchange protected messages and files. Earlier builds use a different rendezvous namespace for password rooms.
 
