@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy and storage | Relay Chat</title>
+  <link rel="icon" href="favicon.png" type="image/png">
+  <link rel="stylesheet" href="style.css?v=sw-1">
+</head>
+<body>
+  <main class="relay-chat-page relay-chat-legal">
+    <nav class="relay-chat-site-links" aria-label="Relay Chat policies">
+      <a href="./">Relay Chat</a>
+      <a href="terms.html">Terms</a>
+      <a href="privacy.html" aria-current="page">Privacy &amp; storage</a>
+      <a href="reporting.html">Safety &amp; reporting</a>
+    </nav>
+    <article>
+      <h1>Privacy and browser storage</h1>
+      <p class="relay-chat-legal-meta">Effective 12 December 2026</p>
+
+      <h2>Who this notice covers</h2>
+      <p>This notice describes the hosted Relay Chat service at chat.gabibrawl.dev, operated from Portugal under the name GabiBrawl. For personal data handled by the operator, email <a href="mailto:contact@gabibrawl.dev">contact@gabibrawl.dev</a>. Other participants and third-party providers can handle data under their own responsibilities and policies.</p>
+
+      <h2>Chats, files and calls</h2>
+      <p>Messages, files, audio and video normally go directly between participants’ browsers over WebRTC. When direct peer-to-peer WebRTC is blocked or fails to connect, Relay Chat can fall back to chat-only relay mode, sending end-to-end encrypted text messages and pairing handshakes through public Nostr relays; file transfers, voice and video calls remain unavailable in relay mode. The hosted app does not maintain a central archive of chat content. Peers receive what you send, may see your network address when connected over WebRTC and may save or forward what they receive. If you enable history sharing, your browser can send room history to new participants. Your display name, device identifier, public verification information and some activity indicators, such as reactions or speaking status, may be shared with other participants as part of the features you use.</p>
+      <p>The app requests camera access for scanning codes or video, and microphone access for calls. You can revoke these permissions in your browser. Scanning decodes frames on your device. Audio and video shared in a call go to the other participants.</p>
+
+      <h2>Infrastructure providers</h2>
+      <ul>
+        <li><a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub Pages</a> hosts the site and may process request information such as IP addresses and browser details.</li>
+        <li><a href="https://developers.google.com/fonts/faq/privacy">Google Fonts</a> receives a request from your browser when the main site loads its typeface. That request can include your IP address and ordinary browser request headers.</li>
+        <li>Public Nostr relays and STUN providers help devices find and connect to each other, and public Nostr relays also carry end-to-end encrypted text chat and pairing messages when direct WebRTC fails and chat-only relay mode is used. They can receive IP addresses and connection metadata, and Nostr relays may retain or forward encrypted events according to their own practices. Relay Chat does not use relays for file transfers, audio or video.</li>
+        <li>If you choose a passkey, your browser, operating system or password manager handles the passkey and any PIN or biometric check. Relay Chat does not receive your fingerprint or face data. The provider may sync the passkey if its settings allow.</li>
+      </ul>
+      <p>Your browser connects directly to these infrastructure providers, which may operate outside your country under their own privacy policies and transfer practices. Any email you send to the operator is processed by the operator’s email provider. The operator does not centrally collect or transfer chat rooms, messages or files across borders.</p>
+
+      <h2>What stays in your browser</h2>
+      <ul>
+        <li><strong>Session memory.</strong> Chats, drafts and guest identity normally stay in the open session. Other participants may retain their own copies.</li>
+        <li><strong>Site storage.</strong> Display names, preferences and recent-room information can be kept in local storage. If you save an identity, IndexedDB can store identity and trusted-device data, including an encrypted record for passkey-linked identities.</li>
+        <li><strong>Files and cache.</strong> The app can store partial transfers in browser storage and cache application files with a service worker. Copies you save or export may persist separately on your device.</li>
+      </ul>
+      <p>The app does not set its own cookies or include advertising or analytics trackers. Browser storage supports the features described above. Use <strong>Forget this device</strong> to remove this browser’s saved identity and trusted devices, or clear the site’s data in browser settings to remove its local storage and cache. Delete downloaded files, exported backups and provider-managed passkeys separately. Clearing your browser cannot remove another participant’s copies.</p>
+
+      <h2>Support, reports and privacy rights</h2>
+      <p>If you contact the operator, they may receive your reply address and whatever details you submit. Send only what is needed to handle your request. Correspondence and reports are kept only as long as needed to handle the matter and are deleted 12 months after resolution, unless a longer retention period is required by law or needed to establish, exercise or defend legal claims.</p>
+      <p>The operator relies on legitimate interests (responding to inquiries, handling safety or abuse reports, and keeping the hosted service secure) and compliance with applicable legal obligations to process correspondence and reports. Where applicable, you may request access, correction, erasure, restriction or portability of operator-held data, object to particular processing, withdraw consent where processing relies on it, or complain to a competent data protection authority. Portugal’s authority is the <a href="https://www.cnpd.pt/cidadaos/participacoes/">Comissão Nacional de Proteção de Dados (CNPD)</a>. The operator cannot export or erase conversations held only in other people’s browsers.</p>
+    </article>
+  </main>
+</body>
+</html>

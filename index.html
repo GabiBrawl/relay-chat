@@ -14,10 +14,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Special+Gothic+Expanded+One&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css">
-  <script src="lib/qr/qrcodegen.js" defer></script>
-  <script src="lib/qr/jsQR.js" defer></script>
-  <script src="app.js" defer></script>
+  <link rel="stylesheet" href="style.css?v=sw-1">
+  <script src="lib/qr/qrcodegen.js?v=sw-1" defer></script>
+  <script src="lib/qr/jsQR.js?v=sw-1" defer></script>
+  <script type="module" src="app.js?v=sw-1"></script>
 </head>
 <body>
   <main class="relay-chat-page">
@@ -27,6 +27,13 @@
     <div id="chat">
       <noscript>Enable JavaScript to create or join a chat room.</noscript>
     </div>
+    <footer>
+      <nav class="relay-chat-site-links" aria-label="Relay Chat policies">
+        <a href="terms.html">Terms</a>
+        <a href="privacy.html">Privacy &amp; storage</a>
+        <a href="reporting.html">Safety &amp; reporting</a>
+      </nav>
+    </footer>
   </main>
 </body>
 </html>
